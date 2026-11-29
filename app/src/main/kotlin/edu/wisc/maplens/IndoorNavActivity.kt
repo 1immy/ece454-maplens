@@ -39,6 +39,14 @@ import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import edu.wisc.maplens.building.Building
+import edu.wisc.maplens.building.BuildingAssets
+import edu.wisc.maplens.building.BuildingFloor
+import edu.wisc.maplens.building.Connector
+import edu.wisc.maplens.building.ConnectorKind
+import edu.wisc.maplens.building.FloorChange
+import edu.wisc.maplens.building.FloorPlanner
+import edu.wisc.maplens.building.Target
 import edu.wisc.maplens.guidance.Announcement
 import edu.wisc.maplens.guidance.AnnouncerParams
 import edu.wisc.maplens.guidance.CueAnnouncer
@@ -66,6 +74,7 @@ import edu.wisc.maplens.model.PixelPoint
 import edu.wisc.maplens.model.PoseEstimate
 import edu.wisc.maplens.model.RecoveryAction
 import edu.wisc.maplens.model.bearingDifference
+import edu.wisc.maplens.model.corridorsAt
 import edu.wisc.maplens.model.edgePoints
 import edu.wisc.maplens.model.wrapBearing
 import edu.wisc.maplens.nav.CompassView
@@ -100,6 +109,7 @@ import edu.wisc.maplens.robot.RobotHub
 import edu.wisc.maplens.robot.TemiGuide
 import edu.wisc.maplens.routing.AStarRouter
 import edu.wisc.maplens.routing.Reroute
+import edu.wisc.maplens.routing.roomDestinations
 import edu.wisc.maplens.routing.routeToLabel
 import edu.wisc.maplens.tracking.FourCheckConfidenceMonitor
 import edu.wisc.maplens.tracking.ParticleTracker
@@ -211,6 +221,42 @@ class IndoorNavActivity : ComponentActivity() {
 
     /** False for a scan with no gold star: its START is a stand-in, so ask where the user is. */
     private var posterStart = true
+
+    /**
+     * A bundled building's floor ([EXTRA_BUILDING]): it has no START of its own (the user says
+     * where they are), and its other floors are a stair or elevator ride away.
+     */
+    private var building: Building? = null
+    private var floor: BuildingFloor? = null
+
+    /** Every other floor's graph, for rooms there and the best stairs or elevator to them. */
+    private var otherFloors: Map<String, FloorGraph> = emptyMap()
+    private var floorPicker: LinearLayout? = null
+    private var floorsOpen = false
+
+    /** Walking to another floor: this floor's leg ends at [FloorChange.fromNode]. */
+    private var transfer: FloorChange? = null
+
+    /** The place key ("room:4610") on [FloorChange.toFloor] that the walk is for. */
+    private var transferTo: String? = null
+
+    /** What [transferTo] is called: "Room 4610", "Elevator". */
+    private var transferName: String? = null
+
+    /**
+     * The user is on another floor of this building (floor id, place key there): this floor
+     * is only being looked at, so a room picked here is routed from where they are.
+     */
+    private var awayAt: Pair<String, String>? = null
+
+    /** How to change floors: null takes the quickest, else only elevators or only stairs. */
+    private var via: ConnectorKind? = null
+
+    /**
+     * Scale k for this map, px per step: the EH3 poster's for scans and the bundled EH3 map,
+     * the building's own for a building floor.
+     */
+    private var stepK = Demo.STEP_LENGTH_PX
     private val ticker = Handler(Looper.getMainLooper())
     private val stride = TrackingConfig().nominalStrideMeters
     private val router = AStarRouter()
@@ -331,6 +377,22 @@ class IndoorNavActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         AppTheme.apply(this)
         super.onCreate(savedInstanceState)
+        // A bundled building's floor: known before the layout, which shows its floor picker.
+        intent.getStringExtra(EXTRA_BUILDING)?.let { id ->
+            val b = runCatching { BuildingAssets.load(this, id) }.getOrNull() ?: return@let
+            val f = intent.getStringExtra(EXTRA_FLOOR)?.let(b::floor)
+                ?: BuildingAssets.lastFloor(this, b)
+            building = b
+            floor = f
+            BuildingAssets.setLastFloor(this, b, f)
+            mapName = getString(R.string.building_floor_name, b.name, ordinalFloor(f.level))
+            // Bundled floors have no "You are here": the user says where they are.
+            posterStart = false
+            stepK = f.stepLengthPx
+            via = intent.getStringExtra(EXTRA_VIA)?.let { name ->
+                ConnectorKind.entries.firstOrNull { it.name == name }
+            }
+        }
         RobotHub.load(this)
         voice = VoiceAndHaptics(this).apply {
             voiceOn = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_VOICE, true)
@@ -362,8 +424,12 @@ class IndoorNavActivity : ComponentActivity() {
                     map.bitmap = image
                     map.setPuck(g.nodes.getValue(g.startNodeId).position)
                     renderBrowseSheet()
-                    restoreOrigin()
-                    if (!posterStart && origin == null) pickStartOnMap()
+                    if (building != null) {
+                        if (!continueFromOtherFloor()) restoreBuildingPlace()
+                    } else {
+                        restoreOrigin()
+                        if (!posterStart && origin == null) pickStartOnMap()
+                    }
                     if (intent.getBooleanExtra(EXTRA_JUST_SAVED, false)) {
                         showSnack(getString(R.string.map_saved))
                     }
@@ -376,7 +442,17 @@ class IndoorNavActivity : ComponentActivity() {
     private fun loadMap(): Pair<FloorGraph, android.graphics.Bitmap> {
         val savedId = intent.getStringExtra(EXTRA_MAP_ID)
         var printed = emptyList<LabelBox>()
-        val (loaded, image) = if (savedId == null) {
+        val b = building
+        val f = floor
+        val (loaded, image) = if (b != null && f != null) {
+            printed = BuildingAssets.loadLabels(this, b, f)
+            // The other floors' graphs too (small): their rooms are searchable from here.
+            val others = b.floors.filter { it.id != f.id }.associate {
+                it.id to BuildingAssets.loadGraph(this, b, it).smoothedCorridors()
+            }
+            runOnUiThread { otherFloors = others }
+            BuildingAssets.loadGraph(this, b, f) to BuildingAssets.loadImage(this, b, f)
+        } else if (savedId == null) {
             MapAssets.loadGraph(this) to MapAssets.loadImage(this)
         } else {
             val store = MapAssets.savedMaps(this)
@@ -532,6 +608,11 @@ class IndoorNavActivity : ComponentActivity() {
             next == Screen.BROWSE && featureChips.values.any { it.visibility == View.VISIBLE },
         )
         routeCard.visibility = shown(next == Screen.PREVIEW)
+        // The floor picker: while browsing a building, not mid-walk.
+        floorPicker?.visibility = shown(
+            building != null && (next == Screen.BROWSE || next == Screen.PLACE),
+        )
+        if (next != Screen.BROWSE && next != Screen.PLACE) setFloorsOpen(false)
         hintCard.visibility = shown(next == Screen.FACING || next == Screen.CHECKPOINT)
         locate.visibility = shown(!navLike && next != Screen.FACING)
         if (!navLike || next == Screen.CHECKPOINT) recenter.visibility = View.GONE
@@ -595,20 +676,24 @@ class IndoorNavActivity : ComponentActivity() {
             setStartIcon(R.drawable.ic_place, Ui.INK_SECONDARY)
             compoundDrawablePadding = dp(6)
         }
+        // Developer mode on a building floor: one-tap demo walks on this floor.
+        val demos = demoWalkRow()
         if (here == null) {
             setSheet(
                 title,
                 text(Ui.CAPTION, Ui.INK_SECONDARY).apply {
                     val line = when {
+                        building != null -> R.string.in_building_pick_start
                         mapName == null -> R.string.in_floor_line
                         posterStart -> R.string.in_at_start
                         else -> R.string.in_no_poster_start
                     }
-                    text = getString(line)
+                    text = awayLine() ?: getString(line)
                     setStartIcon(R.drawable.ic_my_location, IndoorMapView.PUCK_BLUE)
                     compoundDrawablePadding = dp(6)
                 }.withMargins(top = 4),
                 hint.withMargins(top = 6, bottom = 8),
+                *listOfNotNull(demos).toTypedArray(),
             )
             return
         }
@@ -626,13 +711,17 @@ class IndoorNavActivity : ComponentActivity() {
             }.withMargins(top = 4),
             hint.withMargins(top = 6, bottom = if (posterStart) 0 else 8),
             // A scan with no star has no poster START to go back to.
-            *listOfNotNull(reset.takeIf { posterStart }?.withMargins(top = 12, bottom = 4))
-                .toTypedArray(),
+            *listOfNotNull(
+                reset.takeIf { posterStart }?.withMargins(top = 12, bottom = 4),
+                demos,
+            ).toTypedArray(),
         )
     }
 
     private fun clearPlace(moveCamera: Boolean = true) {
         pickingStart = false
+        transfer = null
+        transferTo = null
         stopNavigation(toBrowse = false)
         place = null
         map.pin = null
@@ -695,6 +784,57 @@ class IndoorNavActivity : ComponentActivity() {
         prefs.edit().apply {
             if (p == null) remove(originKey()) else putString(originKey(), p.key)
         }.apply()
+        // In a building, where the user is holds across floors: now on this one.
+        val b = building
+        val f = floor
+        if (b != null && f != null && p != null) {
+            BuildingAssets.setHere(this, b, f, p.key)
+            awayAt = null
+        }
+    }
+
+    /**
+     * Opening a building floor: where the user is, if they said on this floor; on another
+     * floor, this one is only looked at (no dot) and picks route from there; never said, ask.
+     * Then a place picked on another floor and handed here ([EXTRA_GOTO]) is routed to.
+     */
+    private fun restoreBuildingPlace() {
+        val b = building ?: return
+        val f = floor ?: return
+        val here = BuildingAssets.here(this, b)
+        when {
+            here == null -> pickStartOnMap()
+            here.first == f.id -> {
+                val p = places.firstOrNull { it.key == here.second }
+                if (p == null) {
+                    pickStartOnMap()
+                } else {
+                    applyOrigin(p)
+                    renderBrowseSheet()
+                    map.focus(p.position)
+                }
+            }
+            else -> {
+                awayAt = here
+                map.setPuck(null)
+                renderBrowseSheet()
+            }
+        }
+        val gotoFloor = intent.getStringExtra(EXTRA_GOTO_FLOOR)?.let(b::floor) ?: return
+        val key = intent.getStringExtra(EXTRA_GOTO) ?: return
+        if (origin == null) return
+        if (gotoFloor.id == f.id) {
+            places.firstOrNull { it.key == key }?.let(::openPlace)
+            return
+        }
+        openOtherFloor(gotoFloor, key)
+        val leg = place ?: return
+        if (transfer == null) return
+        if (intent.getBooleanExtra(EXTRA_GOTO_START, false)) {
+            if (plan(leg)) beginNavigation()
+        } else {
+            preview(leg)
+        }
     }
 
     /** Opening the map again: start where the user last was, if that place still exists. */
@@ -709,7 +849,11 @@ class IndoorNavActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences(PREFS, MODE_PRIVATE) }
 
     /** Remembered start, per map: the bundled map and each saved one keep their own. */
-    private fun originKey() = PREF_ORIGIN + (intent.getStringExtra(EXTRA_MAP_ID) ?: "bundled")
+    private fun originKey() = PREF_ORIGIN + (
+        floor?.let { "building:${building?.id}:${it.id}" }
+            ?: intent.getStringExtra(EXTRA_MAP_ID)
+            ?: "bundled"
+        )
 
     /**
      * The Start point shortcut: where walks start now, the poster, or a room picked on the
@@ -817,6 +961,666 @@ class IndoorNavActivity : ComponentActivity() {
         return p.nodeIds.minBy { g.nodes.getValue(it).position.distanceTo(printed) }
     }
 
+    // ---- Building floors ----
+
+    /**
+     * Opened from another floor's stairs or elevator ([EXTRA_FROM_NODE]): the walk starts where
+     * the user stepped out, and the room they are heading to ([EXTRA_TO]) is already routed.
+     * False when this floor was opened any other way.
+     */
+    private fun continueFromOtherFloor(): Boolean {
+        val node = intent.getStringExtra(EXTRA_FROM_NODE) ?: return false
+        val at = places.firstOrNull { node in it.nodeIds } ?: return false
+        applyOrigin(at)
+        renderBrowseSheet()
+        val f = floor ?: return true
+        val to = intent.getStringExtra(
+            EXTRA_TO
+        )?.let { key -> places.firstOrNull { it.key == key } }
+        if (to == null) {
+            showSnack(getString(R.string.in_floor_arrived, ordinalFloor(f.level)))
+            map.focus(at.position)
+            return true
+        }
+        openPlace(to)
+        showSnack(getString(R.string.in_floor_continue, ordinalFloor(f.level), placeTitle(to)))
+        // Mid-trip: one navigation across floors, so it carries straight on in the same mode.
+        // Live asks which way the user faces first: stepping out of an elevator or stairwell,
+        // nothing on the phone says which way they turned.
+        if (intent.getBooleanExtra(EXTRA_CONTINUE, false)) {
+            val live = intent.getBooleanExtra(EXTRA_LIVE, liveMode)
+            if (live != liveMode) toggleMode()
+            if (plan(to)) beginNavigation()
+        }
+        return true
+    }
+
+    /**
+     * The floor button: the floor on screen, which opens to every floor of the building, top
+     * floor first, as in a lift. Picking one shows that floor.
+     */
+    private fun buildFloorPicker(b: Building): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        background = rounded(Ui.SURFACE, radiusDp = 24)
+        elevation = dpf(4f)
+        visibility = View.GONE
+        contentDescription = getString(R.string.in_floor_picker)
+        floorPicker = this
+        renderFloorPicker(b)
+    }
+
+    private fun renderFloorPicker(b: Building = checkNotNull(building)) {
+        val picker = floorPicker ?: return
+        val current = floor ?: return
+        picker.removeAllViews()
+        fun cell(text: String, selected: Boolean, description: String, onTap: () -> Unit) =
+            text(Ui.BODY, if (selected) Ui.ON_ACCENT else Ui.INK, bold = true).apply {
+                this.text = text
+                gravity = Gravity.CENTER
+                contentDescription = description
+                background = pressable(
+                    rounded(if (selected) Ui.ACCENT else Color.TRANSPARENT, radiusDp = 20),
+                )
+                isSelected = selected
+                setOnClickListener { onTap() }
+            }
+        if (!floorsOpen) {
+            // Closed: the floor on screen and a chevron; a tap lists every floor.
+            picker.addView(
+                cell(
+                    floorShort(current),
+                    selected = false,
+                    description = getString(R.string.in_floor_picker_current, mapName),
+                ) { setFloorsOpen(true) }.apply {
+                    setCompoundDrawablesRelative(
+                        null,
+                        icon(R.drawable.ic_layers, Ui.ACCENT, 18),
+                        null,
+                        icon(R.drawable.ic_expand, Ui.INK_SECONDARY, 14),
+                    )
+                    compoundDrawablePadding = 0
+                    setPadding(0, dp(6), 0, dp(6))
+                },
+                LinearLayout.LayoutParams(dp(48), WRAP),
+            )
+            return
+        }
+        for (f in b.floorsByLevel.asReversed()) {
+            picker.addView(
+                cell(
+                    floorShort(f),
+                    selected = f.id == current.id,
+                    description = ordinalFloor(f.level),
+                ) { switchFloor(f) },
+                LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                    topMargin = dp(4)
+                    bottomMargin = dp(4)
+                },
+            )
+        }
+    }
+
+    private fun setFloorsOpen(open: Boolean) {
+        if (floorsOpen == open) return
+        floorsOpen = open
+        floorPicker?.let { picker ->
+            android.transition.TransitionManager.beginDelayedTransition(picker.parent as ViewGroup)
+        }
+        renderFloorPicker()
+    }
+
+    /** "3", "B": a floor in the picker. */
+    private fun floorShort(f: BuildingFloor) =
+        if (f.level == 0) getString(R.string.floor_basement_short) else f.id
+
+    /** Shows floor [f] (the picker): the start there is wherever the user last was on it. */
+    private fun switchFloor(f: BuildingFloor) {
+        if (f.id == floor?.id) return setFloorsOpen(false)
+        goToFloor(f.id, fromNode = null, to = null)
+    }
+
+    /** Reopens this screen on [floorId], continuing a walk when [fromNode] / [to] are given. */
+    private fun goToFloor(
+        floorId: String,
+        fromNode: String?,
+        to: String?,
+        goto: Pair<String, String>? = null,
+        gotoStart: Boolean = false,
+        continueWalk: Boolean = false,
+        heading: Double? = null,
+    ) {
+        val b = building ?: return
+        stopNavigation(toBrowse = false)
+        startActivity(
+            openBuilding(
+                this,
+                b.id,
+                floorId,
+                fromNode,
+                to,
+                via,
+                goto,
+                gotoStart,
+                continueWalk,
+                liveMode,
+                heading,
+            ),
+        )
+        @Suppress("DEPRECATION")
+        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+        finish()
+    }
+
+    /** Rooms on the building's other floors that match [query]; none for a blank query. */
+    private fun otherFloorRooms(query: String): List<Pair<BuildingFloor, String>> {
+        val b = building ?: return emptyList()
+        val q = PlaceSearch.normalizeQuery(query)
+        if (q.isEmpty() || q.none(Char::isDigit)) return emptyList()
+        return otherFloors.flatMap { (id, g) ->
+            val f = b.floor(id) ?: return@flatMap emptyList()
+            g.roomDestinations().filter { q in it }.map { f to it }
+        }.sortedWith(compareBy({ !it.second.startsWith(q) }, { it.second })).take(OTHER_FLOOR_HITS)
+    }
+
+    private fun addOtherFloorRows(rooms: List<Pair<BuildingFloor, String>>) {
+        if (rooms.isEmpty()) return
+        results.addView(sectionLabel(R.string.in_other_floors))
+        for ((f, label) in rooms) {
+            val title = getString(R.string.in_room_title, label)
+            val detail = ordinalFloor(f.level)
+            results.addView(
+                LinearLayout(this).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(64)
+                    setPadding(dp(16), dp(8), dp(16), dp(8))
+                    background = pressable(rounded(Color.TRANSPARENT, radiusDp = 0))
+                    isClickable = true
+                    contentDescription = "$title, $detail"
+                    setOnClickListener {
+                        show(Screen.BROWSE)
+                        pickOnFloor(f, "room:$label")
+                    }
+                    addView(iconBubble(R.drawable.ic_layers, Ui.INK_SECONDARY, Ui.SURFACE_RAISED))
+                    addView(
+                        LinearLayout(context).apply {
+                            orientation = LinearLayout.VERTICAL
+                            addView(text(Ui.BODY).apply { text = title })
+                            addView(text(Ui.CAPTION, Ui.INK_SECONDARY).apply { text = detail })
+                        },
+                        LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(16) },
+                    )
+                },
+            )
+        }
+    }
+
+    /** "You're at Room 1209, 1st floor. …" while this floor is only being looked at. */
+    private fun awayLine(): String? {
+        val (floorId, key) = awayAt ?: return null
+        val f = building?.floor(floorId) ?: return null
+        val p = otherFloors[floorId]?.places()?.firstOrNull { it.key == key } ?: return null
+        return getString(R.string.in_away_line, placeTitle(p), ordinalFloor(f.level))
+    }
+
+    /**
+     * A place picked on floor [f] (another floor than this one): routed from where the user
+     * is. Here when they are on this floor; when they are on a third floor, that floor opens
+     * and routes it, since walks always start on the floor the user stands on.
+     */
+    private fun pickOnFloor(f: BuildingFloor, key: String) {
+        val away = awayAt
+        if (away == null) return openOtherFloor(f, key)
+        goToFloor(away.first, fromNode = null, to = null, goto = f.id to key)
+    }
+
+    /**
+     * A place on this floor while the user is on another ([awayAt]): its card, with the walk
+     * from where they are (their floor's stairs or elevator, chosen as for any floor change).
+     * Directions and Start open the user's floor with this place as the destination.
+     */
+    private fun openFromAway(p: Place) {
+        val b = building ?: return
+        val here = floor ?: return
+        val (awayFloorId, awayKey) = awayAt ?: return
+        val awayFloor = b.floor(awayFloorId) ?: return
+        val from = otherFloors[awayFloorId] ?: return
+        val fromPlace = from.places().firstOrNull { it.key == awayKey } ?: return
+        stopNavigation(toBrowse = false)
+        transfer = null
+        transferTo = null
+        place = p
+        map.choicePins = emptyList()
+        map.route = emptyList()
+        clearRoomTint()
+        val at = p.label?.let { labelBoxes[it]?.center } ?: p.position
+        map.pin = at
+        map.pinLabel = p.label ?: placeTitle(p)
+        show(Screen.PLACE)
+        val target = p.label?.let { Target.Room(it) } ?: Target.Node(p.nodeIds.first())
+        val g = graph ?: return
+        val change = FloorPlanner(b, router).plan(
+            awayFloorId,
+            from,
+            fromPlace.nodeIds.first(),
+            here.id,
+            g,
+            target,
+            via,
+        )
+        val summary = text(Ui.BODY, Ui.INK_SECONDARY).apply {
+            text = change?.let {
+                getString(
+                    R.string.in_walk_summary_away,
+                    NavMath.walkingMinutes(it.totalMeters),
+                    NavMath.roundedMeters(it.walkingMeters()),
+                )
+            } ?: getString(R.string.in_unreachable)
+            setCompoundDrawablesRelative(
+                icon(R.drawable.ic_walk, Ui.INK_SECONDARY, 20),
+                null,
+                null,
+                null,
+            )
+            compoundDrawablePadding = dp(8)
+        }
+        val viaLine = change?.let { c ->
+            text(Ui.BODY).apply {
+                text = getString(
+                    R.string.in_away_from,
+                    placeTitle(fromPlace),
+                    transferAction(c, awayFloor, here).replaceFirstChar { it.lowercase() },
+                )
+                setStartIcon(connectorIcon(c.connector), Ui.ACCENT)
+                compoundDrawablePadding = dp(8)
+            }
+        }
+        fun goHome(start: Boolean) = goToFloor(
+            awayFloorId,
+            fromNode = null,
+            to = null,
+            goto = here.id to p.key,
+            gotoStart = start,
+        )
+        val directions = styledButton(
+            ButtonStyle.PRIMARY,
+            getString(R.string.in_directions),
+            R.drawable.ic_directions,
+        ).apply {
+            isEnabled = change != null
+            setOnClickListener { goHome(start = false) }
+        }
+        val start = styledButton(
+            ButtonStyle.SECONDARY,
+            getString(R.string.in_start),
+            R.drawable.ic_navigation,
+        ).apply {
+            isEnabled = change != null
+            setOnClickListener { goHome(start = true) }
+        }
+        val choice = viaChoice { openFromAway(p) }
+        val imHere = styledButton(
+            ButtonStyle.TONAL,
+            getString(R.string.in_im_here),
+            R.drawable.ic_my_location,
+        ).apply {
+            contentDescription = getString(R.string.in_im_here_description, placeTitle(p))
+            setOnClickListener { setOrigin(p) }
+        }
+        setSheet(
+            text(Ui.TITLE, bold = true).apply {
+                text = placeTitle(p)
+                markHeading()
+            },
+            text(Ui.CAPTION, Ui.INK_SECONDARY).apply { text = placeKind(p) }.withMargins(top = 2),
+            summary.withMargins(top = 12),
+            *listOfNotNull(viaLine?.withMargins(top = 8)).toTypedArray(),
+            choice.withMargins(top = 12),
+            LinearLayout(this).apply {
+                addView(directions, LinearLayout.LayoutParams(0, WRAP, 1f))
+                addView(
+                    start,
+                    LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(12) },
+                )
+            }.withMargins(top = 16),
+            imHere.withMargins(top = 8, bottom = 4),
+        )
+    }
+
+    /**
+     * How to change floors, as a directions panel picks a mode: Fastest (whichever is
+     * quickest), Elevator (step-free) or Stairs. [onChange] redraws the card with the new route.
+     */
+    private fun viaChoice(onChange: () -> Unit): View = HorizontalScrollView(this).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(
+            LinearLayout(context).apply {
+                listOf(
+                    null to R.string.in_via_fastest,
+                    ConnectorKind.ELEVATOR to R.string.in_via_elevator,
+                    ConnectorKind.STAIRS to R.string.in_via_stairs,
+                ).forEachIndexed { i, (kind, label) ->
+                    addView(
+                        modeToggle(label, via == kind) {
+                            if (via != kind) {
+                                via = kind
+                                onChange()
+                            }
+                        }.apply {
+                            kind?.let {
+                                setStartIcon(
+                                    connectorIconFor(it),
+                                    if (via == kind) Ui.ACCENT else Ui.INK_SECONDARY,
+                                )
+                                compoundDrawablePadding = dp(6)
+                            }
+                        },
+                        LinearLayout.LayoutParams(WRAP, WRAP).apply {
+                            if (i > 0) marginStart = dp(8)
+                        },
+                    )
+                }
+            },
+        )
+    }
+
+    /**
+     * The place [key] ("room:4610", "stairs:S9") on floor [f], seen from where the user is on
+     * this floor: the stairs or elevator to take there (least walking, or elevators only when
+     * stairs are to be avoided), how far in all, and Directions / Start for this floor's leg.
+     * The pin goes on the stairs or elevator, where this floor's walk ends.
+     */
+    private fun openOtherFloor(f: BuildingFloor, key: String) {
+        val b = building ?: return
+        val here = floor ?: return
+        val g = graph ?: return
+        val there = otherFloors[f.id] ?: return
+        val dest = there.places().firstOrNull { it.key == key } ?: return
+        stopNavigation(toBrowse = false)
+        val target = dest.label?.let { Target.Room(it) } ?: Target.Node(dest.nodeIds.first())
+        val change = FloorPlanner(b, router).plan(
+            here.id,
+            g,
+            g.startNodeId,
+            f.id,
+            there,
+            target,
+            via,
+        )
+        val connectorPlace = change?.let { c -> places.firstOrNull { c.fromNode in it.nodeIds } }
+        val name = placeTitle(dest)
+        place = connectorPlace
+        transfer = change.takeIf { connectorPlace != null }
+        transferTo = key
+        transferName = name
+        map.choicePins = emptyList()
+        map.route = emptyList()
+        clearRoomTint()
+        map.pin = connectorPlace?.position
+        map.pinLabel = connectorPlace?.let { placeTitle(it) }
+        show(Screen.PLACE)
+        searchLabel.text = name
+        connectorPlace?.let { map.focus(it.position) }
+        val summary = text(Ui.BODY, Ui.INK_SECONDARY).apply {
+            text = change?.let {
+                // Time counts the ride or climb too; the distance is walking only.
+                getString(
+                    R.string.in_walk_summary,
+                    NavMath.walkingMinutes(it.totalMeters),
+                    NavMath.roundedMeters(it.walkingMeters()),
+                )
+            } ?: getString(R.string.in_unreachable)
+            setCompoundDrawablesRelative(
+                icon(R.drawable.ic_walk, Ui.INK_SECONDARY, 20),
+                null,
+                null,
+                null
+            )
+            compoundDrawablePadding = dp(8)
+        }
+        val directions = styledButton(
+            ButtonStyle.PRIMARY,
+            getString(R.string.in_directions),
+            R.drawable.ic_directions,
+        ).apply {
+            isEnabled = connectorPlace != null
+            setOnClickListener { connectorPlace?.let(::preview) }
+        }
+        val start = styledButton(
+            ButtonStyle.SECONDARY,
+            getString(R.string.in_start),
+            R.drawable.ic_navigation,
+        ).apply {
+            isEnabled = connectorPlace != null
+            setOnClickListener {
+                if (connectorPlace != null && plan(connectorPlace)) beginNavigation()
+            }
+        }
+        val choice = viaChoice { openOtherFloor(f, key) }
+        setSheet(
+            text(Ui.TITLE, bold = true).apply {
+                text = name
+                markHeading()
+            },
+            text(Ui.CAPTION, Ui.INK_SECONDARY).apply {
+                text = getString(R.string.building_floor_name, b.name, ordinalFloor(f.level))
+            }.withMargins(top = 2),
+            summary.withMargins(top = 12),
+            *listOfNotNull(transferLine()?.withMargins(top = 8)).toTypedArray(),
+            choice.withMargins(top = 12),
+            LinearLayout(this).apply {
+                addView(directions, LinearLayout.LayoutParams(0, WRAP, 1f))
+                addView(
+                    start,
+                    LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(12) }
+                )
+            }.withMargins(top = 16, bottom = 4),
+        )
+    }
+
+    /** The route card's destination for a walk to another floor: "Room 4610 · 4th floor". */
+    private fun transferTitle(): String? {
+        val change = transfer ?: return null
+        val to = transferName ?: return null
+        val f = building?.floor(change.toFloor) ?: return null
+        return getString(R.string.in_transfer_title, to, ordinalFloor(f.level))
+    }
+
+    /** "Take the stairs up to the 4th floor, then 25 m to Room 4610", with its icon. */
+    private fun transferLine(): View? {
+        val change = transfer ?: return null
+        val f = building?.floor(change.toFloor) ?: return null
+        val here = floor ?: return null
+        val to = transferName ?: return null
+        return text(Ui.BODY).apply {
+            val action = transferAction(change, here, f)
+            // Going to the stairs or elevator itself: nothing to walk after it.
+            text = if (change.walkAfterMeters < 1.0) {
+                action
+            } else {
+                getString(
+                    R.string.in_transfer_line,
+                    action,
+                    NavMath.roundedMeters(change.walkAfterMeters),
+                    to,
+                )
+            }
+            setStartIcon(connectorIcon(change.connector), Ui.ACCENT)
+            compoundDrawablePadding = dp(8)
+        }
+    }
+
+    /** "Take the elevator to the 4th floor" / "Take the stairs down to the 1st floor". */
+    private fun transferAction(change: FloorChange, from: BuildingFloor, to: BuildingFloor) =
+        if (change.connector.kind == ConnectorKind.ELEVATOR) {
+            getString(R.string.in_take_elevator, ordinalFloor(to.level))
+        } else {
+            getString(
+                if (to.level > from.level) {
+                    R.string.in_take_stairs_up
+                } else {
+                    R.string.in_take_stairs_down
+                },
+                ordinalFloor(to.level),
+            )
+        }
+
+    /** [transferAction] for the trip under way, or null on a trip that stays on this floor. */
+    private fun transferActionNow(): String? {
+        val change = transfer ?: return null
+        val here = floor ?: return null
+        val to = building?.floor(change.toFloor) ?: return null
+        return transferAction(change, here, to)
+    }
+
+    /**
+     * On a trip on to another floor, this floor's last cue is the stairs or elevator, not the
+     * end of the trip: "In 10 steps, you'll reach the elevator to the 4th floor" in the voice
+     * and on the banner, instead of a destination.
+     */
+    private fun floorChangeCue(i: Instruction): Instruction {
+        val change = transfer ?: return i
+        if (i.maneuver != Maneuver.ARRIVE) return i
+        val here = floor ?: return i
+        val to = building?.floor(change.toFloor) ?: return i
+        val shaft = when {
+            change.connector.kind == ConnectorKind.ELEVATOR -> R.string.in_cue_elevator
+            to.level > here.level -> R.string.in_cue_stairs_up
+            else -> R.string.in_cue_stairs_down
+        }
+        return i.copy(detail = getString(shaft, ordinalFloor(to.level)))
+    }
+
+    private fun connectorIcon(c: Connector) = connectorIconFor(c.kind)
+
+    private fun connectorIconFor(kind: ConnectorKind) =
+        if (kind == ConnectorKind.ELEVATOR) R.drawable.ic_elevator else R.drawable.ic_stairs
+
+    /**
+     * At the stairs or elevator of a walk to another floor: what to take, then "I'm on the 4th
+     * floor" opens that floor and routes on to the room from where they step out.
+     */
+    private fun showTransfer(change: FloorChange) {
+        val b = building ?: return
+        val here = floor ?: return
+        val f = b.floor(change.toFloor) ?: return
+        val action = transferAction(change, here, f)
+        voice.announce(Announcement(action, Haptic.ARRIVE))
+        bannerTitle.text = action
+        val go = styledButton(
+            ButtonStyle.PRIMARY,
+            getString(R.string.in_on_floor, ordinalFloor(f.level)),
+            connectorIcon(change.connector),
+        ).apply {
+            minHeight = dp(56)
+            setOnClickListener {
+                fun go(heading: Double?) = goToFloor(
+                    f.id,
+                    fromNode = change.toNode,
+                    to = transferTo,
+                    continueWalk = true,
+                    heading = heading,
+                )
+                // Live: the heading as it is now, after any turning in the elevator.
+                if (liveMode) live.heading(::go) else go(null)
+            }
+        }
+        val cancel = styledButton(ButtonStyle.SECONDARY, getString(R.string.in_cancel)).apply {
+            setOnClickListener { clearPlace() }
+        }
+        setSheet(
+            LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(iconBubble(connectorIcon(change.connector), Ui.ACCENT, Ui.ACCENT_SOFT))
+                addView(
+                    text(Ui.TITLE, bold = true).apply {
+                        text = action
+                        markHeading()
+                    },
+                    LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(12) },
+                )
+            },
+            *listOfNotNull(
+                text(Ui.BODY, Ui.INK_SECONDARY).apply {
+                    text = getString(
+                        R.string.in_transfer_then,
+                        NavMath.roundedMeters(change.walkAfterMeters),
+                        transferTitle(),
+                    )
+                }.withMargins(top = 8).takeIf { change.walkAfterMeters >= 1.0 },
+            ).toTypedArray(),
+            go.withMargins(top = 16),
+            cancel.withMargins(top = 8, bottom = 4),
+        )
+    }
+
+    /**
+     * Developer mode on a building floor: its demo walks as chips. One tap starts from the
+     * walk's first place and plays the demo walker to its second, on this floor only.
+     */
+    private fun demoWalkRow(): View? {
+        val f = floor ?: return null
+        if (!developer) return null
+        val walks = building?.demoWalks?.filter { it.floor == f.id }.orEmpty()
+            .mapNotNull { w ->
+                val from = places.firstOrNull { it.key == w.from } ?: return@mapNotNull null
+                val to = places.firstOrNull { it.key == w.to } ?: return@mapNotNull null
+                Triple(w, from, to)
+            }
+        if (walks.isEmpty()) return null
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(
+                text(Ui.CAPTION, Ui.INK_SECONDARY, bold = true).apply {
+                    setText(R.string.in_demo_walks)
+                },
+            )
+            addView(
+                HorizontalScrollView(context).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(
+                        LinearLayout(context).apply {
+                            walks.forEachIndexed { i, (_, from, to) ->
+                                addView(
+                                    text(Ui.CAPTION, Ui.ACCENT, bold = true).apply {
+                                        text = getString(
+                                            R.string.in_demo_walk,
+                                            from.label ?: placeTitle(from),
+                                            to.label ?: placeTitle(to),
+                                        )
+                                        gravity = Gravity.CENTER
+                                        minHeight = dp(40)
+                                        setPadding(dp(16), 0, dp(16), 0)
+                                        background = pressable(
+                                            rounded(Ui.ACCENT_SOFT, radiusDp = 20),
+                                        )
+                                        setStartIcon(R.drawable.ic_play, Ui.ACCENT)
+                                        compoundDrawablePadding = dp(6)
+                                        setOnClickListener { playDemoWalk(from, to) }
+                                    },
+                                    LinearLayout.LayoutParams(WRAP, WRAP).apply {
+                                        if (i > 0) marginStart = dp(8)
+                                    },
+                                )
+                            }
+                        },
+                    )
+                },
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) },
+            )
+        }.withMargins(top = 12, bottom = 4)
+    }
+
+    /** Starts at [from] and plays the demo walker to [to], in Demo mode. */
+    private fun playDemoWalk(from: Place, to: Place) {
+        if (liveMode) toggleMode()
+        demoScenario = DemoScenario.FOLLOW
+        applyOrigin(from)
+        openPlace(to)
+        preview(to)
+        beginNavigation()
+    }
+
     // ---- Search ----
 
     private fun openSearchPanel() {
@@ -850,9 +1654,17 @@ class IndoorNavActivity : ComponentActivity() {
         } else {
             engine.search(query)
         }
-        results.addView(
-            sectionLabel(if (query.isBlank()) R.string.in_nearby else R.string.in_results),
-        )
+        // Rooms on the building's other floors, under their own heading.
+        val elsewhere = otherFloorRooms(query)
+        if (hits.isNotEmpty() || elsewhere.isEmpty()) {
+            results.addView(
+                sectionLabel(if (query.isBlank()) R.string.in_nearby else R.string.in_results),
+            )
+        }
+        if (hits.isEmpty() && elsewhere.isNotEmpty()) {
+            addOtherFloorRows(elsewhere)
+            return
+        }
         if (hits.isEmpty()) {
             results.addView(
                 text(
@@ -868,6 +1680,7 @@ class IndoorNavActivity : ComponentActivity() {
             return
         }
         for (hit in hits) results.addView(resultRow(hit))
+        addOtherFloorRows(elsewhere)
     }
 
     private fun resultRow(hit: PlaceMatch): View {
@@ -882,8 +1695,12 @@ class IndoorNavActivity : ComponentActivity() {
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
         }
-        val meters = walkPx[p.key]?.let { pxToMeters(it, Demo.STEP_LENGTH_PX) }
-        val detail = if (meters == null) {
+        val meters = walkPx[p.key]?.let { pxToMeters(it, stepK) }
+        val detail = if (awayAt != null) {
+            // The user is on another floor: a distance from this floor's stand-in start
+            // would be wrong; the card works out the real walk.
+            placeKind(p)
+        } else if (meters == null) {
             getString(R.string.in_unreachable)
         } else {
             getString(R.string.in_result_detail, placeKind(p), NavMath.roundedMeters(meters))
@@ -916,7 +1733,11 @@ class IndoorNavActivity : ComponentActivity() {
      * and moves onto the number once it is read.
      */
     private fun openPlace(p: Place, moveCamera: Boolean = true, tap: PixelPoint? = null) {
+        // Looking at a floor the user isn't on: route from where they are.
+        if (awayAt != null && building != null) return openFromAway(p)
         stopNavigation(toBrowse = false)
+        transfer = null
+        transferTo = null
         place = p
         map.choicePins = emptyList()
         val box = p.label?.let { labelBoxes[it] }
@@ -928,7 +1749,7 @@ class IndoorNavActivity : ComponentActivity() {
         show(Screen.PLACE)
         // A room tapped on the map is already in view: keep the camera still, as maps do.
         if (moveCamera) map.focus(at)
-        val meters = walkPx[p.key]?.let { pxToMeters(it, Demo.STEP_LENGTH_PX) }
+        val meters = walkPx[p.key]?.let { pxToMeters(it, stepK) }
         val summary = text(Ui.BODY, Ui.INK_SECONDARY).apply {
             text = meters?.let {
                 val minutes = NavMath.walkingMinutes(it)
@@ -1072,7 +1893,8 @@ class IndoorNavActivity : ComponentActivity() {
 
     /** Routes from START to [p] in a fresh session; false (with a message) if unreachable. */
     private fun plan(p: Place): Boolean {
-        val g = graph ?: return false
+        // The start marked START even when it is a stand-in (a building floor's elevator).
+        val g = graph?.let { it.startingAt(it.startNodeId) } ?: return false
         val next = NavigationSession(router)
         next.onMapCaptured(g)
         // A map that fails the checks gets a message, never a crash.
@@ -1083,9 +1905,9 @@ class IndoorNavActivity : ComponentActivity() {
             return false
         }
         val ok = if (p.label != null) {
-            next.onCalibratedToRoom(Demo.STEP_LENGTH_PX, p.label)
+            next.onCalibratedToRoom(stepK, p.label)
         } else {
-            next.onCalibrated(Demo.STEP_LENGTH_PX, p.nodeIds.first())
+            next.onCalibrated(stepK, p.nodeIds.first())
         }
         if (!ok) {
             showSnack(getString(R.string.no_route, placeTitle(p)))
@@ -1108,7 +1930,7 @@ class IndoorNavActivity : ComponentActivity() {
         if (!plan(p)) return
         val g = checkNotNull(guide)
         show(Screen.PREVIEW)
-        routeTo.text = placeTitle(p)
+        routeTo.text = transferTitle() ?: placeTitle(p)
         map.fit(g.path.points)
         renderPreviewSheet()
     }
@@ -1116,14 +1938,17 @@ class IndoorNavActivity : ComponentActivity() {
     private fun renderPreviewSheet() {
         val g = guide ?: return
         val p = place ?: return
-        val k = Demo.STEP_LENGTH_PX
-        val meters = pxToMeters(g.path.lengthPx, k)
+        val k = stepK
+        // To another floor: the whole walk, this floor's leg, the ride or climb and the rest.
+        val meters = transfer?.walkingMeters() ?: pxToMeters(g.path.lengthPx, k)
+        // Time counts the ride or climb too; the distance is walking only.
+        val timeMeters = transfer?.totalMeters ?: meters
         val steps = (g.path.lengthPx / k).roundToInt()
         val time = LinearLayout(this).apply {
             gravity = Gravity.BOTTOM
             addView(
                 text(Ui.TITLE, ETA_GREEN, bold = true).apply {
-                    text = getString(R.string.in_minutes, NavMath.walkingMinutes(meters))
+                    text = getString(R.string.in_minutes, NavMath.walkingMinutes(timeMeters))
                 },
             )
             addView(
@@ -1205,6 +2030,7 @@ class IndoorNavActivity : ComponentActivity() {
                 text = resources.getQuantityString(R.plurals.in_route_line, steps, steps)
                 contentDescription = "${placeTitle(p)}. $text"
             }.withMargins(top = 2),
+            *listOfNotNull(transferLine()?.withMargins(top = 12)).toTypedArray(),
             modes.withMargins(top = 16).apply { visibility = shown(developer) },
             text(Ui.CAPTION, Ui.INK_SECONDARY).apply {
                 setText(R.string.demo_scenario_title)
@@ -1294,11 +2120,19 @@ class IndoorNavActivity : ComponentActivity() {
         setRerouting(null)
         if (liveMode) {
             walk = null
-            askFacing(again = false)
+            // Off the stairs or elevator mid-trip: the heading came along, so no facing step.
+            val carried = intent.getDoubleExtra(EXTRA_HEADING, Double.NaN)
+                .takeIf { !it.isNaN() && intent.getBooleanExtra(EXTRA_CONTINUE, false) }
+            if (carried != null) {
+                intent.removeExtra(EXTRA_HEADING)
+                startCarried(carried, tries = CARRY_TRIES)
+            } else {
+                askFacing(again = false)
+            }
             return
         }
         val graph0 = graph ?: return
-        val stream = DemoWalker(graph0, g.path, demoScenario, Demo.STEP_LENGTH_PX)
+        val stream = DemoWalker(graph0, g.path, demoScenario, stepK)
         walk = stream
         val mode = "demo-" + demoScenario.name.lowercase().replace('_', '-')
         openLog(mode, p.label ?: p.key, g.path.bearingAt(0.0))
@@ -1345,7 +2179,10 @@ class IndoorNavActivity : ComponentActivity() {
         lastConfidence = null
         map.uncertain = false
         confidenceChip.visibility = View.GONE
-        graph?.let { map.setPuck(it.nodes.getValue(it.startNodeId).position, durationMs = 500) }
+        // No dot on a floor the user is only looking at: they are on another one.
+        if (awayAt == null) {
+            graph?.let { map.setPuck(it.nodes.getValue(it.startNodeId).position, durationMs = 500) }
+        }
         map.routeWalkedPx = 0.0
         if (lastPose != null) logIo.execute { log?.close().also { log = null } }
         lastPose = null
@@ -1408,9 +2245,33 @@ class IndoorNavActivity : ComponentActivity() {
         setSheet(*rows.toTypedArray(), cancel.withMargins(top = 8, bottom = 4))
     }
 
-    private fun startLive(g: FloorGraph, facing: FacingOption) {
+    /**
+     * Live from a heading carried over from the last floor: the corridor at the start closest
+     * to it, then the usual start. The sensors were just started, so the first reading can be
+     * a moment away: a few tries before falling back to asking which way the user faces.
+     */
+    private fun startCarried(headingRad: Double, tries: Int) {
+        val g = graph ?: return
+        val corridor = g.corridorsAt(g.startNodeId)
+            .minByOrNull { bearingDifference(it.bearingRad, headingRad) }
+            ?: return askFacing(again = false)
+        val facing = FacingOption(corridor.edgeId, headingRad, "", "")
+        startLive(g, facing) {
+            if (tries > 0) {
+                ticker.postDelayed({ startCarried(headingRad, tries - 1) }, CARRY_RETRY_MS)
+            } else {
+                askFacing(again = false)
+            }
+        }
+    }
+
+    private fun startLive(
+        g: FloorGraph,
+        facing: FacingOption,
+        notAligned: (() -> Unit)? = null,
+    ) {
         val p = place ?: return
-        val k = Demo.STEP_LENGTH_PX
+        val k = stepK
         map.facingChoices = emptyList()
         map.onFacingTap = null
         live.begin(
@@ -1419,6 +2280,7 @@ class IndoorNavActivity : ComponentActivity() {
             setup = { it.start(g, g.startNodeId, facing.bearingRad, k) },
         ) { aligned ->
             if (!aligned) {
+                if (notAligned != null) return@begin notAligned()
                 showSnack(getString(R.string.hold_flat))
                 askFacing(again = false)
                 return@begin
@@ -1572,7 +2434,7 @@ class IndoorNavActivity : ComponentActivity() {
     private fun onLiveStats(latest: LiveStats) {
         if (!following) return
         stats = latest
-        renderDevLine(lastPose?.stepLengthPx ?: Demo.STEP_LENGTH_PX)
+        renderDevLine(lastPose?.stepLengthPx ?: stepK)
     }
 
     private fun onLivePose(pose: PoseEstimate, latest: LiveStats) {
@@ -1648,7 +2510,7 @@ class IndoorNavActivity : ComponentActivity() {
         val instruction = if (status.facingBack) {
             Instruction(Maneuver.U_TURN, 0, getString(R.string.in_turn_around_detail))
         } else {
-            g.instruction(at, k)
+            floorChangeCue(g.instruction(at, k))
         }
         facingBackShown = status.facingBack
         renderBanner(g, at, k, instruction, turnAround = status.facingBack)
@@ -1663,7 +2525,11 @@ class IndoorNavActivity : ComponentActivity() {
         }
         turnAroundSaid = false
         val upcoming = g.cues.indexOfFirst { it.distancePx > at }
-        announcer.next(instruction, upcoming)?.let(voice::announce)
+        announcer.next(instruction, upcoming)?.let { said ->
+            // At the stairs or elevator of a trip on to another floor, the trip isn't over:
+            // the floor-change step says what to take instead of "You have arrived".
+            if (transfer == null || said.haptic != Haptic.ARRIVE) voice.announce(said)
+        }
         if (instruction.maneuver == Maneuver.ARRIVE && instruction.stepsUntil == 0 &&
             s.phase != Phase.ARRIVED
         ) {
@@ -1911,7 +2777,7 @@ class IndoorNavActivity : ComponentActivity() {
         if (!RobotHub.connected) return showSnack(getString(R.string.temi_not_connected))
         val g = guide ?: return
         val graph0 = graph ?: return
-        val pxPerMeter = Demo.STEP_LENGTH_PX / stride
+        val pxPerMeter = stepK / stride
         // The simulator starts each escort at START, next to the walker.
         if (RobotHub.setup.simulator) {
             RobotHub.connect(graph0.nodes.getValue(graph0.startNodeId).position, pxPerMeter)
@@ -2066,7 +2932,7 @@ class IndoorNavActivity : ComponentActivity() {
 
     /** A room read steadily: hand it to the tracker on the live worker. */
     private fun submitSign(reads: List<SignDetection>) {
-        val k = lastPose?.stepLengthPx ?: Demo.STEP_LENGTH_PX
+        val k = lastPose?.stepLengthPx ?: stepK
         val label = reads.first().label
         // The printed number tells the tracker which side of the corridor the sign is on.
         val sighting = SignVoter.sighting(reads, SystemClock.elapsedRealtimeNanos(), k / stride)
@@ -2125,11 +2991,15 @@ class IndoorNavActivity : ComponentActivity() {
         val straight = instruction.maneuver == Maneuver.ARRIVE &&
             instruction.stepsUntil > AnnouncerParams().prepareSteps
         bannerIcon.maneuver = if (straight) Maneuver.STRAIGHT else instruction.maneuver
+        // Close to the stairs or elevator of a trip on to another floor: say the floor change.
+        val floorChange = transferActionNow().takeIf {
+            instruction.maneuver == Maneuver.ARRIVE && !straight
+        }
         bannerTitle.update(
-            if (straight) {
-                getString(R.string.in_walk_straight)
-            } else {
-                maneuverText(instruction.maneuver, instruction.stepsUntil)
+            when {
+                floorChange != null -> floorChange
+                straight -> getString(R.string.in_walk_straight)
+                else -> maneuverText(instruction.maneuver, instruction.stepsUntil)
             },
         )
         val meters = NavMath.roundedMeters(instruction.stepsUntil * stride)
@@ -2174,9 +3044,13 @@ class IndoorNavActivity : ComponentActivity() {
     private val arrivalFormat by lazy { DateFormat.getTimeFormat(this) }
 
     private fun renderEta(g: RouteGuide, s: Double, k: Double) {
-        val stepsLeft = g.remainingSteps(s, k).coerceAtLeast(0)
+        // A trip on to another floor counts the whole way: the walk there after the stairs or
+        // elevator (steps at the next floor's scale, which is the same one) and, in time, the
+        // climb or the wait.
+        val after = transfer?.walkAfterMeters ?: 0.0
+        val stepsLeft = g.remainingSteps(s, k).coerceAtLeast(0) + (after / stride).roundToInt()
         val meters = stepsLeft * stride
-        val minutes = NavMath.walkingMinutes(meters)
+        val minutes = NavMath.walkingMinutes(meters + (transfer?.transferMeters ?: 0.0))
         val arrival = Date(System.currentTimeMillis() + minutes * 60_000L)
         etaText?.update(getString(R.string.in_minutes, minutes))
         val clock = arrivalFormat.format(arrival)
@@ -2315,6 +3189,12 @@ class IndoorNavActivity : ComponentActivity() {
         val p = place
         // The user is here now: the next walk (and the next time this map opens) starts here.
         if (p != null) applyOrigin(p)
+        // At the stairs or elevator of a walk to another floor: take it, then carry on there.
+        transfer?.let { change ->
+            showTransfer(change)
+            map.fit(guide?.path?.points.orEmpty(), northUp = true)
+            return
+        }
         val steps = ((guide?.path?.lengthPx ?: 0.0) / pose.stepLengthPx).roundToInt()
         val seconds = ((SystemClock.elapsedRealtime() - startedAt) / 1000).toInt()
         val elapsed = String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60)
@@ -2420,7 +3300,7 @@ class IndoorNavActivity : ComponentActivity() {
             log = runCatching {
                 dir.mkdirs()
                 SessionLog(file.bufferedWriter()).apply {
-                    start(now, mode, destination, facingRad, Demo.STEP_LENGTH_PX)
+                    start(now, mode, destination, facingRad, stepK)
                 }
             }.getOrNull()
         }
@@ -2784,6 +3664,15 @@ class IndoorNavActivity : ComponentActivity() {
         val sideButtons = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
+            // A building's floors, above the map's other buttons (as maps apps do indoors).
+            building?.let { b ->
+                val picker = buildFloorPicker(b)
+                floorPicker = picker
+                addView(
+                    picker,
+                    LinearLayout.LayoutParams(dp(48), WRAP).apply { bottomMargin = dp(12) },
+                )
+            }
             addView(layers, LinearLayout.LayoutParams(dp(48), dp(48)))
             addView(compass, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(12) })
         }
@@ -3168,6 +4057,7 @@ class IndoorNavActivity : ComponentActivity() {
         PlaceKind.ROOM -> getString(R.string.in_room_title, p.label)
         PlaceKind.EXIT -> getString(R.string.in_exit_title)
         PlaceKind.ELEVATOR -> getString(R.string.in_elevator_title)
+        PlaceKind.STAIRS -> getString(R.string.in_stairs_title)
         PlaceKind.AED -> getString(R.string.in_aed_title)
     }
 
@@ -3179,9 +4069,24 @@ class IndoorNavActivity : ComponentActivity() {
                 roomKind()
             }
         }
+        // A building's stairs and elevators say where they go.
+        connectorAt(p)?.let { c ->
+            val others = c.stops.keys.filter { it != floor?.id }
+                .mapNotNull { building?.floor(it) }
+                .sortedBy { it.level }
+                .joinToString(", ") { ordinalFloor(it.level) }
+            return getString(R.string.in_connector_kind, others)
+        }
         val near = graph?.nearestRoomLabel(p.position)
         val base = mapName ?: getString(R.string.in_feature_kind)
         return if (near == null) base else getString(R.string.in_near_room, base, near)
+    }
+
+    /** The building's stairs or elevator that [p] (a stairs or elevator place) is a stop of. */
+    private fun connectorAt(p: Place): Connector? {
+        val f = floor ?: return null
+        if (p.kind != PlaceKind.ELEVATOR && p.kind != PlaceKind.STAIRS) return null
+        return building?.connectors?.firstOrNull { it.stops[f.id] == p.nodeIds.first() }
     }
 
     private fun roomKind(): String =
@@ -3192,6 +4097,7 @@ class IndoorNavActivity : ComponentActivity() {
         PlaceKind.ROOM -> R.drawable.ic_door
         PlaceKind.EXIT -> R.drawable.ic_exit
         PlaceKind.ELEVATOR -> R.drawable.ic_elevator
+        PlaceKind.STAIRS -> R.drawable.ic_stairs
         PlaceKind.AED -> R.drawable.ic_heart
     }
 
@@ -3269,6 +4175,67 @@ class IndoorNavActivity : ComponentActivity() {
         /** Id of a [SavedMap] to navigate on; without it the bundled EH3 map opens. */
         const val EXTRA_MAP_ID = "edu.wisc.maplens.MAP_ID"
 
+        /** A bundled building ([BuildingAssets]) and which of its floors to show. */
+        const val EXTRA_BUILDING = "edu.wisc.maplens.BUILDING"
+        const val EXTRA_FLOOR = "edu.wisc.maplens.FLOOR"
+
+        /** Arriving from another floor: the stair or elevator node the user stepped out at. */
+        const val EXTRA_FROM_NODE = "edu.wisc.maplens.FROM_NODE"
+
+        /** ... and the place (key, e.g. "room:4610") on this floor they are walking to. */
+        const val EXTRA_TO = "edu.wisc.maplens.TO"
+        const val EXTRA_VIA = "edu.wisc.maplens.VIA"
+
+        /**
+         * Opened on the user's own floor to route to a place picked on another floor:
+         * [EXTRA_GOTO_FLOOR] and the place key there, and whether to start walking at once.
+         */
+        const val EXTRA_GOTO_FLOOR = "edu.wisc.maplens.GOTO_FLOOR"
+        const val EXTRA_GOTO = "edu.wisc.maplens.GOTO"
+        const val EXTRA_GOTO_START = "edu.wisc.maplens.GOTO_START"
+
+        /** Arriving from another floor mid-trip: carry the walk straight on, live or demo. */
+        const val EXTRA_CONTINUE = "edu.wisc.maplens.CONTINUE"
+        const val EXTRA_LIVE = "edu.wisc.maplens.LIVE"
+
+        /** The live map heading on leaving the last floor: floors share a frame, so it holds. */
+        const val EXTRA_HEADING = "edu.wisc.maplens.HEADING"
+
+        /**
+         * Opens floor [floor] of bundled building [buildingId] (null: the floor last used).
+         * [fromNode] and [to] continue a walk that changed floors.
+         */
+        fun openBuilding(
+            context: Context,
+            buildingId: String,
+            floor: String?,
+            fromNode: String? = null,
+            to: String? = null,
+            via: ConnectorKind? = null,
+            goto: Pair<String, String>? = null,
+            gotoStart: Boolean = false,
+            continueWalk: Boolean = false,
+            live: Boolean = false,
+            heading: Double? = null,
+        ): Intent = Intent(context, IndoorNavActivity::class.java)
+            .putExtra(EXTRA_BUILDING, buildingId)
+            .apply {
+                floor?.let { putExtra(EXTRA_FLOOR, it) }
+                fromNode?.let { putExtra(EXTRA_FROM_NODE, it) }
+                to?.let { putExtra(EXTRA_TO, it) }
+                via?.let { putExtra(EXTRA_VIA, it.name) }
+                goto?.let { (gotoFloor, key) ->
+                    putExtra(EXTRA_GOTO_FLOOR, gotoFloor)
+                    putExtra(EXTRA_GOTO, key)
+                    putExtra(EXTRA_GOTO_START, gotoStart)
+                }
+                if (continueWalk) {
+                    putExtra(EXTRA_CONTINUE, true)
+                    putExtra(EXTRA_LIVE, live)
+                    heading?.let { putExtra(EXTRA_HEADING, it) }
+                }
+            }
+
         /** Set when the map was saved just now, to confirm it on arrival. */
         const val EXTRA_JUST_SAVED = "edu.wisc.maplens.JUST_SAVED"
 
@@ -3320,6 +4287,13 @@ class IndoorNavActivity : ComponentActivity() {
 
         /** Prefix of the remembered start for a map (see [originKey]). */
         private const val PREF_ORIGIN = "origin:"
+
+        /** Rooms on other floors listed under a search, at most. */
+        private const val OTHER_FLOOR_HITS = 8
+
+        /** Starting Live from a carried heading: tries while the sensors warm, and how often. */
+        private const val CARRY_TRIES = 10
+        private const val CARRY_RETRY_MS = 200L
 
         private val ETA_GREEN get() = Ui.GUIDE_INK
         private val BANNER_GREEN get() = Ui.GUIDE

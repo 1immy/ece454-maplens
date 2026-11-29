@@ -42,6 +42,48 @@ internal fun roomWordRegions(bgr: Mat): List<Rect> = Mats().use { mats ->
     }
 }
 
+/**
+ * [roomWordRegions] turned a quarter turn: word-sized patches of print that runs up or down
+ * the page, as narrow rooms print their numbers along the wall (EH's 3204, 4600). Glyph and
+ * word limits are the level ones with width and height swapped.
+ */
+internal fun sidewaysWordRegions(bgr: Mat): List<Rect> = Mats().use { mats ->
+    val dark = darkInk(bgr, mats)
+    val labels = mats.mat()
+    val stats = mats.mat()
+    val centroids = mats.mat()
+    val count = Imgproc.connectedComponentsWithStats(dark, labels, stats, centroids)
+    val glyphs = BooleanArray(count)
+    val row = IntArray(5)
+    for (i in 1 until count) {
+        stats.get(i, 0, row)
+        val (_, _, width, height, area) = row
+        glyphs[i] = width in 10..45 && height <= 160 && area in 12..4000
+    }
+    val pixels = IntArray(dark.cols() * dark.rows())
+    labels.get(0, 0, pixels)
+    val foreground = ByteArray(pixels.size) { if (glyphs[pixels[it]]) -1 else 0 }
+    dark.put(0, 0, foreground)
+    val joined = mats.mat()
+    Imgproc.dilate(dark, joined, mats.kernel(3, 11))
+    val words = Imgproc.connectedComponentsWithStats(joined, labels, stats, centroids)
+    buildList {
+        for (i in 1 until words) {
+            stats.get(i, 0, row)
+            val (x, y, width, height) = row
+            if (height !in 30..180 || width !in 12..50 || height < 1.5 * width) continue
+            add(
+                Rect(
+                    (x - 5).coerceAtLeast(0),
+                    (y - 5).coerceAtLeast(0),
+                    (x + width + 5).coerceAtMost(dark.cols()),
+                    (y + height + 5).coerceAtMost(dark.rows()),
+                ),
+            )
+        }
+    }
+}
+
 internal fun darkInk(bgr: Mat, mats: Mats): Mat {
     val dark = mats.mat()
     Imgproc.cvtColor(bgr, dark, Imgproc.COLOR_BGR2GRAY)

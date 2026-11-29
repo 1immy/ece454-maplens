@@ -1,0 +1,190 @@
+{
+  "id": "engineering-hall",
+  "name": "Engineering Hall",
+  "address": "1415 Engineering Dr",
+  "defaultFloor": "1",
+  "floors": [
+    {
+      "id": "1",
+      "level": 1,
+      "graph": "floor-1.graph.json",
+      "image": "floor-1.jpg",
+      "labels": "floor-1.labels.tsv",
+      "stepLengthPx": 7.9
+    },
+    {
+      "id": "3",
+      "level": 3,
+      "graph": "floor-3.graph.json",
+      "image": "floor-3.jpg",
+      "labels": "floor-3.labels.tsv",
+      "stepLengthPx": 7.9
+    },
+    {
+      "id": "4",
+      "level": 4,
+      "graph": "floor-4.graph.json",
+      "image": "floor-4.jpg",
+      "labels": "floor-4.labels.tsv",
+      "stepLengthPx": 7.9
+    }
+  ],
+  "connectors": [
+    {
+      "id": "elevator-main",
+      "kind": "ELEVATOR",
+      "stops": {
+        "1": "H11",
+        "3": "E19",
+        "4": "E8"
+      }
+    },
+    {
+      "id": "stairs-main",
+      "kind": "STAIRS",
+      "stops": {
+        "1": "H13",
+        "3": "S20",
+        "4": "S9"
+      }
+    },
+    {
+      "id": "stairs-north",
+      "kind": "STAIRS",
+      "stops": {
+        "1": "H7",
+        "3": "H6",
+        "4": "H4"
+      }
+    },
+    {
+      "id": "stairs-south",
+      "kind": "STAIRS",
+      "stops": {
+        "1": "H5",
+        "3": "H8",
+        "4": "H1"
+      }
+    },
+    {
+      "id": "stairs-southeast",
+      "kind": "STAIRS",
+      "stops": {
+        "3": "H11",
+        "4": "H3"
+      }
+    },
+    {
+      "id": "stairs-northwest",
+      "kind": "STAIRS",
+      "stops": {
+        "1": "H3",
+        "3": "H5"
+      }
+    },
+    {
+      "id": "elevator-northwest",
+      "kind": "ELEVATOR",
+      "stops": {
+        "1": "E16",
+        "3": "E13"
+      }
+    },
+    {
+      "id": "stairs-west",
+      "kind": "STAIRS",
+      "stops": {
+        "1": "S18",
+        "3": "S14"
+      }
+    },
+    {
+      "id": "stairs-southwest",
+      "kind": "STAIRS",
+      "stops": {
+        "1": "H2",
+        "3": "S15"
+      }
+    },
+    {
+      "id": "elevator-north",
+      "kind": "ELEVATOR",
+      "stops": {
+        "1": "H9",
+        "3": "E16"
+      }
+    },
+    {
+      "id": "elevator-east",
+      "kind": "ELEVATOR",
+      "stops": {
+        "1": "E29",
+        "3": "E25"
+      }
+    },
+    {
+      "id": "stairs-3415",
+      "kind": "STAIRS",
+      "stops": {
+        "1": "S26",
+        "3": "S22"
+      }
+    },
+    {
+      "id": "stairs-3418",
+      "kind": "STAIRS",
+      "stops": {
+        "1": "S27",
+        "3": "S23"
+      }
+    },
+    {
+      "id": "stairs-3441",
+      "kind": "STAIRS",
+      "stops": {
+        "1": "S28",
+        "3": "S24"
+      }
+    },
+    {
+      "id": "stairs-northeast",
+      "kind": "STAIRS",
+      "stops": {
+        "1": "S30",
+        "3": "H9"
+      }
+    }
+  ],
+  "demoWalks": [
+    {
+      "floor": "1",
+      "from": "elevator:H11",
+      "to": "room:1213"
+    },
+    {
+      "floor": "1",
+      "from": "room:1102H",
+      "to": "room:1509"
+    },
+    {
+      "floor": "3",
+      "from": "room:3418",
+      "to": "room:3446"
+    },
+    {
+      "floor": "3",
+      "from": "room:3207",
+      "to": "room:3654"
+    },
+    {
+      "floor": "4",
+      "from": "elevator:E8",
+      "to": "room:4732"
+    },
+    {
+      "floor": "4",
+      "from": "room:4600",
+      "to": "room:4612"
+    }
+  ]
+}

@@ -8,7 +8,7 @@ import edu.wisc.maplens.routing.nodesForLabel
 import edu.wisc.maplens.routing.normalizeLabel
 import edu.wisc.maplens.routing.roomDestinations
 
-enum class PlaceKind { ROOM, EXIT, ELEVATOR, AED }
+enum class PlaceKind { ROOM, EXIT, ELEVATOR, STAIRS, AED }
 
 /**
  * Something a user can search for and walk to: a room (routed by its label, so the nearest of
@@ -48,6 +48,7 @@ fun FloorGraph.places(): List<Place> {
             val kind = when (node.type) {
                 NodeType.EXIT -> PlaceKind.EXIT
                 NodeType.ELEVATOR -> PlaceKind.ELEVATOR
+                NodeType.STAIRS -> PlaceKind.STAIRS
                 NodeType.AED -> PlaceKind.AED
                 else -> null
             } ?: return@mapNotNull null
@@ -119,8 +120,9 @@ class PlaceSearch(
     companion object {
         private val KEYWORDS = mapOf(
             PlaceKind.ROOM to emptyList(),
-            PlaceKind.EXIT to listOf("EXIT", "EMERGENCY", "STAIRS", "OUT"),
+            PlaceKind.EXIT to listOf("EXIT", "EMERGENCY", "OUT"),
             PlaceKind.ELEVATOR to listOf("ELEVATOR", "LIFT"),
+            PlaceKind.STAIRS to listOf("STAIRS", "STAIRWAY", "STAIRCASE", "STEPS"),
             PlaceKind.AED to listOf("AED", "DEFIBRILLATOR", "FIRST AID"),
         )
 
@@ -140,7 +142,14 @@ class PlaceSearch(
  * corridor point; landmarks keep their node ids, so every room still routes and lists.
  */
 fun FloorGraph.startingAt(nodeId: String): FloorGraph {
-    if (nodeId == startNodeId || nodeId !in nodes) return this
+    if (nodeId !in nodes) return this
+    if (nodeId == startNodeId) {
+        // Already the start, but maybe not marked one: a bundled floor's stand-in start is its
+        // main elevator, and a walk from there must still begin at a START node.
+        val node = nodes.getValue(nodeId)
+        if (node.type == NodeType.START) return this
+        return copy(nodes = nodes + (nodeId to node.copy(type = NodeType.START)))
+    }
     val poster = nodes.getValue(startNodeId)
     val ways = adjacency()[poster.id].orEmpty().size
     val plain = poster.copy(type = if (ways >= 2) NodeType.JUNCTION else NodeType.DEAD_END)

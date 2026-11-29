@@ -183,6 +183,18 @@ class LiveMotionSource(
         }
     }
 
+    /**
+     * The aligned map heading right now, or null before any alignment. Read on the worker, and
+     * kept up while paused: sensors stay on, so turns made riding an elevator still count.
+     */
+    fun heading(done: (Double?) -> Unit) {
+        val h = worker ?: return done(null)
+        h.post {
+            val mapRad = processor.heading?.mapRad
+            main.post { done(mapRad) }
+        }
+    }
+
     /** Stops feeding the tracker (arrival, new destination) but keeps sensors warm. */
     fun pause() {
         worker?.post {
