@@ -88,6 +88,15 @@ class LabelRoutingTest {
         assertEquals(listOf("3546", "3650", "3999"), graph.roomDestinations())
     }
 
+    @Test
+    fun `basement rooms count as destinations, other words do not`() {
+        val g = graph.copy(
+            landmarks = listOf("B651", "B7", "B102A", "BASEMENT", "B", "TO-EXIT")
+                .map { Landmark(it, "C", 1f) },
+        )
+        assertEquals(listOf("B102A", "B651", "B7"), g.roomDestinations())
+    }
+
     /** A.2 tests on the traced EH3 graph, when the fixture is available. */
     @Test
     fun `every EH3 room is reachable from START by its nearest door, matching Dijkstra`() {

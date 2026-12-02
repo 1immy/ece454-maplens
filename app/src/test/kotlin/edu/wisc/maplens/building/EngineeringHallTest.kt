@@ -16,7 +16,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * The bundled Engineering Hall (floors 1, 3 and 4): every floor's graph is valid, every stair
+ * The bundled Engineering Hall (basement and floors 1 to 4): every floor's graph is valid, every stair
  * and elevator stop is a real stairs or elevator node, and every room on every floor can be
  * reached from every other floor.
  */
@@ -33,7 +33,7 @@ class EngineeringHallTest {
 
     @Test
     fun `each floor is a valid graph with its image and printed labels`() {
-        assertEquals(listOf("1", "3", "4"), building.floorsByLevel.map { it.id })
+        assertEquals(listOf("B", "1", "2", "3", "4"), building.floorsByLevel.map { it.id })
         for (floor in building.floors) {
             val g = graphs.getValue(floor.id)
             assertEquals(emptyList(), g.validate(), "floor ${floor.id}")
@@ -59,6 +59,8 @@ class EngineeringHallTest {
             }
         }
         // Floor 4 is reached by the main elevators and stairs; the others share many shafts.
+        assertTrue(building.connectorsBetween("B", "4").any { it.kind == ConnectorKind.ELEVATOR })
+        assertTrue(building.connectorsBetween("B", "1").size >= 8)
         assertTrue(building.connectorsBetween("1", "4").any { it.kind == ConnectorKind.ELEVATOR })
         assertTrue(building.connectorsBetween("3", "4").size >= 4)
     }
@@ -159,17 +161,39 @@ class EngineeringHallTest {
         val sizes = building.floors.map { jpegSize(File(folder, it.image)) }.toSet()
         assertEquals(1, sizes.size, "image sizes $sizes")
         // Posters are drawn by hand, so a shaft's door may sit a little apart floor to floor:
-        // within 70 px, about 6 m, and mostly far less.
+        // within 90 px, about 8 m (the 4th floor main stairs open off a landing), mostly far less.
+        // A poster hung turned around (floor 2) is turned back into the building's frame first.
+        val (w, h) = sizes.single()
         val misfits = building.connectors.flatMap { c ->
             val at = c.stops.map { (floor, id) ->
-                graphs.getValue(
-                    floor
-                ).nodes.getValue(id).position
+                val p = graphs.getValue(floor).nodes.getValue(id).position
+                if (checkNotNull(building.floor(floor)).rotationDeg == 180.0) {
+                    edu.wisc.maplens.model.PixelPoint(w - 1 - p.x, h - 1 - p.y)
+                } else {
+                    p
+                }
             }
             at.flatMap { a -> at.map { b -> a.distanceTo(b) } }
         }
-        assertTrue(misfits.max() <= 70.0, "worst shaft misfit ${misfits.max()} px")
+        assertTrue(misfits.max() <= 90.0, "worst shaft misfit ${misfits.max()} px")
         assertTrue(misfits.sorted()[misfits.size / 2] <= 30.0, "median misfit")
+    }
+
+    @Test
+    fun `a walking direction turns with a poster hung the other way round`() {
+        val three = checkNotNull(building.floor("3"))
+        // The 2nd floor poster hangs turned around; the others are drawn the same way round.
+        assertEquals(
+            mapOf("B" to 0.0, "1" to 0.0, "2" to 180.0, "3" to 0.0, "4" to 0.0),
+            building.floors.associate { it.id to it.rotationDeg },
+        )
+        assertEquals(1.0, three.bearingOn(checkNotNull(building.floor("1")), 1.0), 1e-9)
+        val two = checkNotNull(building.floor("2"))
+        assertEquals(Math.PI, kotlin.math.abs(three.bearingOn(two, 0.0)), 1e-9)
+        // A poster hung turned around: east on the 3rd floor is west on it, and back again.
+        val turned = three.copy(id = "T", rotationDeg = 180.0)
+        assertEquals(Math.PI, kotlin.math.abs(three.bearingOn(turned, 0.0)), 1e-9)
+        assertEquals(0.5, turned.bearingOn(three, three.bearingOn(turned, 0.5)), 1e-9)
     }
 
     /** Width and height from a baseline JPEG's SOF0 / SOF2 header, with no image library. */

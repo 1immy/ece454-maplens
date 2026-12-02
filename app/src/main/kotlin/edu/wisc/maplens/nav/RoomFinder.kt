@@ -155,7 +155,9 @@ data class RoomHit(val label: String, val area: RoomArea?)
  * 1. A tap on a printed room number is that room.
  * 2. Otherwise flood-fill the walls around the tap; the room is the printed number inside
  *    that enclosed area (closest to the tap if several).
- * 3. With no number found inside, the door that touches the area from beside it wins.
+ *    A fill that ran along the corridors (bigger than any room) is not trusted.
+ * 3. With no number found inside, the nearest number seen from the tap without crossing a
+ *    printed wall; then the door that touches the area from beside it.
  * 4. In a corridor (the fill runs away) only a door within [doorRadiusPx] counts.
  *
  * Pure Kotlin so it unit-tests without a phone. Not thread safe; call from one thread.
@@ -176,19 +178,58 @@ class RoomFinder(
     var labels: List<LabelBox> = labels
 
     fun roomAt(tap: PixelPoint, doorRadiusPx: Double): RoomHit? {
-        labels.firstOrNull { it.contains(tap, LABEL_SLACK_PX) }?.let { box ->
-            return RoomHit(box.label, areaAround(box.center, box))
-        }
+        labels.filter { it.contains(tap, LABEL_SLACK_PX) }
+            .minByOrNull { it.center.distanceTo(tap) }?.let { box ->
+                return RoomHit(box.label, areaAround(box.center, box))
+            }
         // Corridors run along the graph on every map, and the doors sit on that line too, so a
         // corridor tap picks nothing rather than whichever door happens to be closest.
         if (inCorridor(tap)) return null
-        val area = areaAround(tap)
+        // A fill that snaked along corridors spans far more than any room: not a room.
+        val area = areaAround(tap)?.takeIf {
+            it.w.toLong() * it.h <= maxRoomShare * walls.width * walls.height
+        }
         if (area != null) {
             val inside = labels.filter { area.touches(it, slackFor(area)) }
-            inside.minByOrNull { it.center.distanceTo(tap) }?.let { return RoomHit(it.label, area) }
+            val best = inside.minByOrNull { it.center.distanceTo(tap) }
+            // A number far across the area loses to a nearer one in plain sight of the tap.
+            val near = best?.takeIf { it.center.distanceTo(tap) <= SEEN_REACH_PX }
+                ?: visibleLabel(tap) ?: best
+            near?.let { return RoomHit(it.label, area) }
+        }
+        visibleLabel(tap)?.let { return RoomHit(it.label, area) }
+        if (area != null) {
             doorBeside(area)?.let { return RoomHit(it, area) }
         }
         return nearestDoor(tap, doorRadiusPx)?.let { RoomHit(it, null) }
+    }
+
+    /**
+     * The nearest printed number seen from [tap] without crossing a printed wall, within
+     * [SEEN_REACH_PX]: in the same room as the tap, when walls alone could not enclose it.
+     */
+    private fun visibleLabel(tap: PixelPoint): LabelBox? = labels
+        .map { it to it.center.distanceTo(tap) }
+        .filter { (box, d) -> d <= SEEN_REACH_PX && clearLine(tap, box) }
+        .minByOrNull { it.second }?.first
+
+    /** No wall cell (as printed) on the straight line from [p] to the edge of [box]. */
+    private fun clearLine(p: PixelPoint, box: LabelBox): Boolean {
+        val wall = walls.levels.first()
+        val s = walls.scale.toDouble()
+        val c = box.center
+        val steps = (p.distanceTo(c) / s).toInt().coerceAtLeast(1)
+        for (i in 0..steps) {
+            val x = p.x + (c.x - p.x) * i / steps
+            val y = p.y + (c.y - p.y) * i / steps
+            if (box.contains(PixelPoint(x, y), LABEL_SLACK_PX)) return true
+            val cx = (x / s).toInt()
+            val cy = (y / s).toInt()
+            if (cx !in 0 until walls.width || cy !in 0 until walls.height) return false
+            // The tap's own cell may sit on a line drawn through it; only later walls count.
+            if (i > 1 && wall[cy * walls.width + cx]) return false
+        }
+        return true
     }
 
     /**
@@ -467,6 +508,7 @@ class RoomFinder(
     private companion object {
         const val LABEL_SLACK_PX = 6.0
         const val DOOR_REACH_PX = 60.0
+        const val SEEN_REACH_PX = 160.0
         const val OPEN_SEARCH_CELLS = 20
 
         /** Tails narrower than twice this many cells are cut off a fill. */

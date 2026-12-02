@@ -6,6 +6,7 @@ import kotlin.test.assertEquals
 class MapNamesTest {
     @Test
     fun `floors get English ordinals`() {
+        assertEquals("basement", ordinalFloor(0))
         assertEquals("1st floor", ordinalFloor(1))
         assertEquals("2nd floor", ordinalFloor(2))
         assertEquals("3rd floor", ordinalFloor(3))

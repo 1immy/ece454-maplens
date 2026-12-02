@@ -731,6 +731,8 @@ class HomeActivity : ComponentActivity() {
      * either way, or the ⋮ menu) but not selected, renamed or deleted.
      */
     private fun buildingRow(b: Building, selecting: Boolean): View {
+        // Get its floors ready while the user is on Home: opening it is then instant.
+        edu.wisc.maplens.building.FloorCache.warm(this, b, BuildingAssets.lastFloor(this, b))
         val pinned = BuildingAssets.isPinned(this, b.id)
         val floors = b.floorsByLevel.joinToString(", ") { ordinalShort(it.level) }
         val detail = getString(R.string.home_building_detail, b.floors.size, floors)

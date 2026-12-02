@@ -27,7 +27,19 @@ data class BuildingFloor(
     val labels: String?,
     /** Scale k on this floor's image, px per step (0.7 m stride), as `Demo.STEP_LENGTH_PX`. */
     val stepLengthPx: Double,
-)
+    /**
+     * How far this floor's poster is turned from the building's frame, clockwise in degrees
+     * (0 or 180 so far): a poster hung facing the other way is kept as printed, so its text
+     * reads upright, and its shafts still sit over the other floors' once turned back.
+     */
+    val rotationDeg: Double = 0.0,
+) {
+    /** A map bearing on this floor (radians, clockwise from +x) seen on floor [to]. */
+    fun bearingOn(to: BuildingFloor, bearingRad: Double): Double {
+        val turned = bearingRad + Math.toRadians(to.rotationDeg - rotationDeg)
+        return Math.IEEEremainder(turned, 2 * Math.PI)
+    }
+}
 
 /**
  * A stair or elevator shaft: the door node it opens onto on each floor it serves. Only the
@@ -103,6 +115,7 @@ data class Building(
                     labels = o.optStr("labels"),
                     stepLengthPx = o.getValue("stepLengthPx").jsonPrimitive.doubleOrNull
                         ?: error("stepLengthPx must be a number"),
+                    rotationDeg = o["rotationDeg"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
                 )
             }
             val connectors = root["connectors"]?.jsonArray.orEmpty().map { e ->

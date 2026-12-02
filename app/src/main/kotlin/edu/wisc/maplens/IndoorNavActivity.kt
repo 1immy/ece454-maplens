@@ -44,6 +44,7 @@ import edu.wisc.maplens.building.BuildingAssets
 import edu.wisc.maplens.building.BuildingFloor
 import edu.wisc.maplens.building.Connector
 import edu.wisc.maplens.building.ConnectorKind
+import edu.wisc.maplens.building.FloorCache
 import edu.wisc.maplens.building.FloorChange
 import edu.wisc.maplens.building.FloorPlanner
 import edu.wisc.maplens.building.Target
@@ -97,11 +98,13 @@ import edu.wisc.maplens.nav.SignScanView
 import edu.wisc.maplens.nav.SignVoter
 import edu.wisc.maplens.nav.Trail
 import edu.wisc.maplens.nav.TurnDial
+import edu.wisc.maplens.nav.corridorAtDoor
 import edu.wisc.maplens.nav.nearestRoomLabel
 import edu.wisc.maplens.nav.places
 import edu.wisc.maplens.nav.rerouteTo
 import edu.wisc.maplens.nav.smoothedCorridors
 import edu.wisc.maplens.nav.startingAt
+import edu.wisc.maplens.nav.walkingDistances
 import edu.wisc.maplens.robot.Carry
 import edu.wisc.maplens.robot.EscortCue
 import edu.wisc.maplens.robot.EscortState
@@ -109,8 +112,6 @@ import edu.wisc.maplens.robot.RobotHub
 import edu.wisc.maplens.robot.TemiGuide
 import edu.wisc.maplens.routing.AStarRouter
 import edu.wisc.maplens.routing.Reroute
-import edu.wisc.maplens.routing.roomDestinations
-import edu.wisc.maplens.routing.routeToLabel
 import edu.wisc.maplens.tracking.FourCheckConfidenceMonitor
 import edu.wisc.maplens.tracking.ParticleTracker
 import edu.wisc.maplens.tracking.SignOutcome
@@ -231,8 +232,16 @@ class IndoorNavActivity : ComponentActivity() {
 
     /** Every other floor's graph, for rooms there and the best stairs or elevator to them. */
     private var otherFloors: Map<String, FloorGraph> = emptyMap()
+
+    /** Work that needs [otherFloors], held until they load (they come after this floor). */
+    private var othersReady = false
+    private val afterOthers = mutableListOf<() -> Unit>()
+
+    private fun whenOthersReady(block: () -> Unit) {
+        if (othersReady) block() else afterOthers += block
+    }
+
     private var floorPicker: LinearLayout? = null
-    private var floorsOpen = false
 
     /** Walking to another floor: this floor's leg ends at [FloorChange.fromNode]. */
     private var transfer: FloorChange? = null
@@ -378,21 +387,7 @@ class IndoorNavActivity : ComponentActivity() {
         AppTheme.apply(this)
         super.onCreate(savedInstanceState)
         // A bundled building's floor: known before the layout, which shows its floor picker.
-        intent.getStringExtra(EXTRA_BUILDING)?.let { id ->
-            val b = runCatching { BuildingAssets.load(this, id) }.getOrNull() ?: return@let
-            val f = intent.getStringExtra(EXTRA_FLOOR)?.let(b::floor)
-                ?: BuildingAssets.lastFloor(this, b)
-            building = b
-            floor = f
-            BuildingAssets.setLastFloor(this, b, f)
-            mapName = getString(R.string.building_floor_name, b.name, ordinalFloor(f.level))
-            // Bundled floors have no "You are here": the user says where they are.
-            posterStart = false
-            stepK = f.stepLengthPx
-            via = intent.getStringExtra(EXTRA_VIA)?.let { name ->
-                ConnectorKind.entries.firstOrNull { it.name == name }
-            }
-        }
+        bindFloor()
         RobotHub.load(this)
         voice = VoiceAndHaptics(this).apply {
             voiceOn = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_VOICE, true)
@@ -414,18 +409,52 @@ class IndoorNavActivity : ComponentActivity() {
         }
         onBackPressedDispatcher.addCallback(this, backHandler)
         show(Screen.BROWSE)
+        loadFloor()
+    }
+
+    /** The building and floor this screen shows, from its intent. */
+    private fun bindFloor() {
+        val id = intent.getStringExtra(EXTRA_BUILDING) ?: return
+        val b = building?.takeIf { it.id == id }
+            ?: runCatching { BuildingAssets.load(this, id) }.getOrNull() ?: return
+        val f = intent.getStringExtra(EXTRA_FLOOR)?.let(b::floor)
+            ?: BuildingAssets.lastFloor(this, b)
+        building = b
+        floor = f
+        BuildingAssets.setLastFloor(this, b, f)
+        mapName = getString(R.string.building_floor_name, b.name, ordinalFloor(f.level))
+        // Bundled floors have no "You are here": the user says where they are.
+        posterStart = false
+        stepK = f.stepLengthPx
+        via = intent.getStringExtra(EXTRA_VIA)?.let { name ->
+            ConnectorKind.entries.firstOrNull { it.name == name }
+        }
+    }
+
+    /** Which floor load is current: a slower one finishing after a newer switch is dropped. */
+    private var loadGen = 0
+
+    /** Loads the bound floor's map and places, then restores the user's place or walk. */
+    private fun loadFloor() {
+        val gen = ++loadGen
         loader.execute {
-            val loaded = runCatching { loadMap() }
+            if (gen != loadGen) return@execute
+            val loaded = runCatching { loadMap(gen) }
             runOnUiThread {
+                if (gen != loadGen) return@runOnUiThread
                 loaded.onSuccess { (g, image) ->
                     graph = g
                     baseGraph = g
                     corridors = g.corridorIds()
-                    map.bitmap = image
+                    if (map.bitmap !== image) map.bitmap = image
                     map.setPuck(g.nodes.getValue(g.startNodeId).position)
                     renderBrowseSheet()
                     if (building != null) {
-                        if (!continueFromOtherFloor()) restoreBuildingPlace()
+                        // A walk carried over from another floor, or the user's place there,
+                        // needs the other floors' graphs: wait for them (a moment, cached).
+                        whenOthersReady {
+                            if (!continueFromOtherFloor()) restoreBuildingPlace()
+                        }
                     } else {
                         restoreOrigin()
                         if (!posterStart && origin == null) pickStartOnMap()
@@ -439,57 +468,77 @@ class IndoorNavActivity : ComponentActivity() {
     }
 
     /** Graph, image, every searchable place and its walking distance from START. */
-    private fun loadMap(): Pair<FloorGraph, android.graphics.Bitmap> {
+    private fun loadMap(gen: Int): Pair<FloorGraph, android.graphics.Bitmap> {
         val savedId = intent.getStringExtra(EXTRA_MAP_ID)
         var printed = emptyList<LabelBox>()
         val b = building
         val f = floor
-        val (loaded, image) = if (b != null && f != null) {
-            printed = BuildingAssets.loadLabels(this, b, f)
-            // The other floors' graphs too (small): their rooms are searchable from here.
-            val others = b.floors.filter { it.id != f.id }.associate {
-                it.id to BuildingAssets.loadGraph(this, b, it).smoothedCorridors()
-            }
-            runOnUiThread { otherFloors = others }
-            BuildingAssets.loadGraph(this, b, f) to BuildingAssets.loadImage(this, b, f)
-        } else if (savedId == null) {
-            MapAssets.loadGraph(this) to MapAssets.loadImage(this)
-        } else {
-            val store = MapAssets.savedMaps(this)
-            val saved = store.get(savedId) ?: error("saved map $savedId is gone")
-            runOnUiThread {
-                mapName = saved.name
-                posterStart = saved.posterStart
-            }
-            printed = store.loadLabels(saved).map {
-                LabelBox(
-                    it.label,
-                    it.left.toDouble(),
-                    it.top.toDouble(),
-                    it.right.toDouble(),
-                    it.bottom.toDouble(),
-                )
-            }
-            store.loadGraph(saved) to MapAssets.loadImage(saved)
+        // A bundled floor comes ready from the process-wide cache: switching floors only redraws.
+        val ready = if (b != null && f != null) FloorCache.floor(this, b, f) else null
+        // Show the floor's map at once; search, distances and taps fill in right after.
+        ready?.let { r ->
+            runOnUiThread { if (gen == loadGen && map.bitmap !== r.image) map.bitmap = r.image }
         }
-        // Routes, turn cues and tracking follow each corridor's straight line, not its trace.
-        val g = loaded.smoothedCorridors()
+        val (g, image) = if (b != null && f != null && ready != null) {
+            printed = ready.labels
+            // The other floors' graphs (their rooms are searchable from here) come after this
+            // floor is on screen, so opening a floor never waits for the others.
+            FloorCache.warm(this, b)
+            loader.execute {
+                val others = b.floors.filter { it.id != f.id }.associate {
+                    it.id to FloorCache.graph(this, b, it)
+                }
+                runOnUiThread {
+                    if (gen != loadGen) return@runOnUiThread
+                    otherFloors = others
+                    othersReady = true
+                    if (screen == Screen.BROWSE) renderBrowseSheet()
+                    afterOthers.toList().also { afterOthers.clear() }.forEach { it() }
+                }
+            }
+            ready.graph to ready.image
+        } else {
+            val (loaded, image) = if (savedId == null) {
+                MapAssets.loadGraph(this) to MapAssets.loadImage(this)
+            } else {
+                val store = MapAssets.savedMaps(this)
+                val saved = store.get(savedId) ?: error("saved map $savedId is gone")
+                runOnUiThread {
+                    mapName = saved.name
+                    posterStart = saved.posterStart
+                }
+                printed = store.loadLabels(saved).map {
+                    LabelBox(
+                        it.label,
+                        it.left.toDouble(),
+                        it.top.toDouble(),
+                        it.right.toDouble(),
+                        it.bottom.toDouble(),
+                    )
+                }
+                store.loadGraph(saved) to MapAssets.loadImage(saved)
+            }
+            // Routes, turn cues and tracking follow each corridor's straight line, not its trace.
+            loaded.smoothedCorridors() to image
+        }
         val all = g.places()
-        val distances = distancesFrom(g, all)
+        val distances = ready?.distances ?: distancesFrom(g, all).also { ready?.distances = it }
         val doors = all.filter { it.kind == PlaceKind.ROOM }.associate { room ->
             room.label!! to room.nodeIds.map { g.nodes.getValue(it).position }
         }
         val corridors = g.edges.flatMap { g.edgePoints(it).zipWithNext() }
-        val walls = MapRooms.walls(image)
+        val walls = ready?.walls ?: MapRooms.walls(image)
+        // A bundled floor ships every room's printed box: it never needs a fresh read.
         val finder = RoomFinder(
             walls,
-            emptyList(),
+            if (ready != null) printed else emptyList(),
             doors,
             corridors = corridors,
             // Graph pixels follow the straightened image, so this scales with any map.
             corridorHalfWidthPx = image.width * CORRIDOR_HALF_WIDTH_SHARE,
         )
         runOnUiThread {
+            if (gen != loadGen) return@runOnUiThread
             places = all
             walkPx = distances
             // Distances from wherever the walk starts now ([walkPx]), so "nearest exit" and
@@ -497,10 +546,12 @@ class IndoorNavActivity : ComponentActivity() {
             val found = PlaceSearch(all) { walkPx[it.key] }
             search = found
             roomFinder = finder
+            if (ready != null) labelBoxes = printed.associateBy { it.label }
             val kinds = found.available()
-            featureChips.forEach { (kind, view) -> view.visibility = shown(kind in kinds) }
+            featureChips.forEach { (kind, view) -> view.visibility = shown(chipFor(kind, kinds)) }
             chips.visibility = shown(screen == Screen.BROWSE && kinds.isNotEmpty())
         }
+        if (ready != null) return g to image
         // Where the scan read the room numbers, saved with the map: exact, and no wait. That
         // includes numbers a wall line cuts, which a fresh read here can miss (EH3's 3540).
         // Maps saved without them, or rooms they lack, are read here again (a few seconds;
@@ -612,7 +663,6 @@ class IndoorNavActivity : ComponentActivity() {
         floorPicker?.visibility = shown(
             building != null && (next == Screen.BROWSE || next == Screen.PLACE),
         )
-        if (next != Screen.BROWSE && next != Screen.PLACE) setFloorsOpen(false)
         hintCard.visibility = shown(next == Screen.FACING || next == Screen.CHECKPOINT)
         locate.visibility = shown(!navLike && next != Screen.FACING)
         if (!navLike || next == Screen.CHECKPOINT) recenter.visibility = View.GONE
@@ -737,14 +787,12 @@ class IndoorNavActivity : ComponentActivity() {
 
     /** Walking distance in px from [g]'s START to each of [all], where there is a route. */
     private fun distancesFrom(g: FloorGraph, all: List<Place>): Map<String, Double> =
-        all.mapNotNull { p ->
-            val route = if (p.label != null) {
-                router.routeToLabel(g, g.startNodeId, p.label)
-            } else {
-                router.route(g, g.startNodeId, p.nodeIds.first())
-            }
-            route?.let { p.key to it.lengthPx }
-        }.toMap()
+        g.walkingDistances(g.startNodeId, all)
+
+    /** Places of another floor's graph, worked out once per graph (they never change). */
+    private val placesCache = java.util.IdentityHashMap<FloorGraph, List<Place>>()
+
+    private fun placesOf(g: FloorGraph): List<Place> = placesCache.getOrPut(g) { g.places() }
 
     /**
      * "I'm here" at [p], or back to the poster's START for null. Like choosing a starting
@@ -779,7 +827,7 @@ class IndoorNavActivity : ComponentActivity() {
         routeFrom.text = p?.let { placeTitle(it) } ?: getString(R.string.in_your_location)
         // A shortcut is offered only where one is reachable from the new start.
         val kinds = search?.available().orEmpty()
-        featureChips.forEach { (kind, view) -> view.visibility = shown(kind in kinds) }
+        featureChips.forEach { (kind, view) -> view.visibility = shown(chipFor(kind, kinds)) }
         map.setPuck(g.nodes.getValue(g.startNodeId).position, durationMs = 500)
         prefs.edit().apply {
             if (p == null) remove(originKey()) else putString(originKey(), p.key)
@@ -802,7 +850,17 @@ class IndoorNavActivity : ComponentActivity() {
         val b = building ?: return
         val f = floor ?: return
         val here = BuildingAssets.here(this, b)
+        // Nothing said yet: the posters' "You Are Here" is the main elevators, so start there.
+        val lift = graph?.startNodeId?.let { id ->
+            places.firstOrNull { it.kind == PlaceKind.ELEVATOR && id in it.nodeIds }
+        }
         when {
+            here == null && lift != null -> {
+                applyOrigin(lift)
+                BuildingAssets.setHere(this, b, f, lift.key)
+                renderBrowseSheet()
+                map.focus(lift.position)
+            }
             here == null -> pickStartOnMap()
             here.first == f.id -> {
                 val p = places.firstOrNull { it.key == here.second }
@@ -958,7 +1016,8 @@ class IndoorNavActivity : ComponentActivity() {
     private fun originNode(p: Place): String {
         val g = baseGraph ?: return p.nodeIds.first()
         val printed = p.label?.let { labelBoxes[it]?.center } ?: return p.nodeIds.first()
-        return p.nodeIds.minBy { g.nodes.getValue(it).position.distanceTo(printed) }
+        val door = p.nodeIds.minBy { g.nodes.getValue(it).position.distanceTo(printed) }
+        return if (p.kind == PlaceKind.ROOM) g.corridorAtDoor(door) else door
     }
 
     // ---- Building floors ----
@@ -1025,27 +1084,16 @@ class IndoorNavActivity : ComponentActivity() {
                 isSelected = selected
                 setOnClickListener { onTap() }
             }
-        if (!floorsOpen) {
-            // Closed: the floor on screen and a chevron; a tap lists every floor.
-            picker.addView(
-                cell(
-                    floorShort(current),
-                    selected = false,
-                    description = getString(R.string.in_floor_picker_current, mapName),
-                ) { setFloorsOpen(true) }.apply {
-                    setCompoundDrawablesRelative(
-                        null,
-                        icon(R.drawable.ic_layers, Ui.ACCENT, 18),
-                        null,
-                        icon(R.drawable.ic_expand, Ui.INK_SECONDARY, 14),
-                    )
-                    compoundDrawablePadding = 0
-                    setPadding(0, dp(6), 0, dp(6))
-                },
-                LinearLayout.LayoutParams(dp(48), WRAP),
-            )
-            return
-        }
+        // Every floor at once, top floor first as in a lift, the one on screen filled: no
+        // hidden menu to open, and the current floor reads at a glance.
+        picker.addView(
+            text(Ui.CAPTION, Ui.INK_SECONDARY, bold = true).apply {
+                text = getString(R.string.in_floor_picker)
+                gravity = Gravity.CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            },
+            LinearLayout.LayoutParams(dp(48), WRAP).apply { topMargin = dp(6) },
+        )
         for (f in b.floorsByLevel.asReversed()) {
             picker.addView(
                 cell(
@@ -1054,20 +1102,14 @@ class IndoorNavActivity : ComponentActivity() {
                     description = ordinalFloor(f.level),
                 ) { switchFloor(f) },
                 LinearLayout.LayoutParams(dp(40), dp(40)).apply {
-                    topMargin = dp(4)
-                    bottomMargin = dp(4)
+                    topMargin = dp(2)
+                    bottomMargin = dp(2)
+                    leftMargin = dp(4)
+                    rightMargin = dp(4)
                 },
             )
         }
-    }
-
-    private fun setFloorsOpen(open: Boolean) {
-        if (floorsOpen == open) return
-        floorsOpen = open
-        floorPicker?.let { picker ->
-            android.transition.TransitionManager.beginDelayedTransition(picker.parent as ViewGroup)
-        }
-        renderFloorPicker()
+        picker.setPadding(0, 0, 0, dp(4))
     }
 
     /** "3", "B": a floor in the picker. */
@@ -1076,7 +1118,7 @@ class IndoorNavActivity : ComponentActivity() {
 
     /** Shows floor [f] (the picker): the start there is wherever the user last was on it. */
     private fun switchFloor(f: BuildingFloor) {
-        if (f.id == floor?.id) return setFloorsOpen(false)
+        if (f.id == floor?.id) return
         goToFloor(f.id, fromNode = null, to = null)
     }
 
@@ -1092,24 +1134,72 @@ class IndoorNavActivity : ComponentActivity() {
     ) {
         val b = building ?: return
         stopNavigation(toBrowse = false)
-        startActivity(
-            openBuilding(
-                this,
-                b.id,
-                floorId,
-                fromNode,
-                to,
-                via,
-                goto,
-                gotoStart,
-                continueWalk,
-                liveMode,
-                heading,
-            ),
+        // A floor whose poster hangs turned around: the walking direction turns with it.
+        val here = floor
+        val there = b.floor(floorId)
+        val carried = if (heading != null && here != null && there != null) {
+            here.bearingOn(there, heading)
+        } else {
+            heading
+        }
+        val next = openBuilding(
+            this,
+            b.id,
+            floorId,
+            fromNode,
+            to,
+            via,
+            goto,
+            gotoStart,
+            continueWalk,
+            liveMode,
+            carried,
         )
-        @Suppress("DEPRECATION")
-        overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
-        finish()
+        openFloorHere(next)
+    }
+
+    /**
+     * Shows another floor on this screen (no new screen): the floor's picture swaps at once
+     * from the cache, the camera stays (every floor shares one frame), and its places, the
+     * user's spot and any walk carried over load right after.
+     */
+    private fun openFloorHere(next: Intent) {
+        setIntent(next)
+        // Everything that belonged to the floor being left.
+        pickingStart = false
+        transfer = null
+        transferTo = null
+        transferName = null
+        awayAt = null
+        origin = null
+        place = null
+        graph = null
+        baseGraph = null
+        places = emptyList()
+        walkPx = emptyMap()
+        search = null
+        roomFinder = null
+        labelBoxes = emptyMap()
+        otherFloors = emptyMap()
+        othersReady = false
+        afterOthers.clear()
+        map.pin = null
+        map.pinLabel = null
+        map.choicePins = emptyList()
+        choicePlaces = emptyList()
+        map.highlight = null
+        map.highlightBox = null
+        map.route = emptyList()
+        map.setPuck(null)
+        clearRoomTint()
+        bindFloor()
+        val b = building
+        val f = floor
+        if (b != null && f != null) FloorCache.peek(b, f)?.let { map.bitmap = it.image }
+        renderFloorPicker()
+        show(Screen.BROWSE)
+        renderBrowseSheet()
+        loadFloor()
     }
 
     /** Rooms on the building's other floors that match [query]; none for a blank query. */
@@ -1119,7 +1209,7 @@ class IndoorNavActivity : ComponentActivity() {
         if (q.isEmpty() || q.none(Char::isDigit)) return emptyList()
         return otherFloors.flatMap { (id, g) ->
             val f = b.floor(id) ?: return@flatMap emptyList()
-            g.roomDestinations().filter { q in it }.map { f to it }
+            placesOf(g).mapNotNull { it.label }.filter { q in it }.map { f to it }
         }.sortedWith(compareBy({ !it.second.startsWith(q) }, { it.second })).take(OTHER_FLOOR_HITS)
     }
 
@@ -1159,7 +1249,7 @@ class IndoorNavActivity : ComponentActivity() {
     private fun awayLine(): String? {
         val (floorId, key) = awayAt ?: return null
         val f = building?.floor(floorId) ?: return null
-        val p = otherFloors[floorId]?.places()?.firstOrNull { it.key == key } ?: return null
+        val p = otherFloors[floorId]?.let(::placesOf)?.firstOrNull { it.key == key } ?: return null
         return getString(R.string.in_away_line, placeTitle(p), ordinalFloor(f.level))
     }
 
@@ -1180,12 +1270,13 @@ class IndoorNavActivity : ComponentActivity() {
      * Directions and Start open the user's floor with this place as the destination.
      */
     private fun openFromAway(p: Place) {
+        if (!othersReady) return whenOthersReady { openFromAway(p) }
         val b = building ?: return
         val here = floor ?: return
         val (awayFloorId, awayKey) = awayAt ?: return
         val awayFloor = b.floor(awayFloorId) ?: return
         val from = otherFloors[awayFloorId] ?: return
-        val fromPlace = from.places().firstOrNull { it.key == awayKey } ?: return
+        val fromPlace = placesOf(from).firstOrNull { it.key == awayKey } ?: return
         stopNavigation(toBrowse = false)
         transfer = null
         transferTo = null
@@ -1331,11 +1422,12 @@ class IndoorNavActivity : ComponentActivity() {
      * The pin goes on the stairs or elevator, where this floor's walk ends.
      */
     private fun openOtherFloor(f: BuildingFloor, key: String) {
+        if (!othersReady) return whenOthersReady { openOtherFloor(f, key) }
         val b = building ?: return
         val here = floor ?: return
         val g = graph ?: return
         val there = otherFloors[f.id] ?: return
-        val dest = there.places().firstOrNull { it.key == key } ?: return
+        val dest = placesOf(there).firstOrNull { it.key == key } ?: return
         stopNavigation(toBrowse = false)
         val target = dest.label?.let { Target.Room(it) } ?: Target.Node(dest.nodeIds.first())
         val change = FloorPlanner(b, router).plan(
@@ -1842,8 +1934,14 @@ class IndoorNavActivity : ComponentActivity() {
             .filter { it.value.distanceTo(tap) <= 2 * reach }
             .minByOrNull { it.value.distanceTo(tap) }
         if (chosen != null) {
-            places.firstOrNull { it.position == chosen.value }?.let { return openPlace(it) }
+            (choicePlaces + places).firstOrNull { it.position == chosen.value }
+                ?.let { return openPlace(it) }
         }
+        // A tap on a printed room number is that room, even beside a stair or restroom sign.
+        roomFinder?.labels?.filter { it.contains(tap, LABEL_TAP_SLACK_PX) }
+            ?.minByOrNull { it.center.distanceTo(tap) }
+            ?.let { box -> places.firstOrNull { it.label == box.label } }
+            ?.let { return openPlace(it, moveCamera = false, tap = tap) }
         // Exits, elevators and AEDs are places too: a tap on or beside one opens it, like a
         // room. Their sign is printed beside the corridor point, so the reach is wider.
         val feature = places.filter { it.kind != PlaceKind.ROOM }
@@ -3429,6 +3527,15 @@ class IndoorNavActivity : ComponentActivity() {
                             LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) },
                         )
                     }
+                    // Restroom: one chip beside Elevator; the user picks men's or women's.
+                    val restroom = chip(R.drawable.ic_restroom, R.string.in_restroom) {}
+                    restroom.setOnClickListener { openRestroomChooser() }
+                    restroom.visibility = View.GONE
+                    featureChips[PlaceKind.RESTROOM_MEN] = restroom
+                    addView(
+                        restroom,
+                        LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) },
+                    )
                     addView(
                         chip(R.drawable.ic_my_location, R.string.in_start_chip) {
                             openStartChooser()
@@ -4059,6 +4166,21 @@ class IndoorNavActivity : ComponentActivity() {
         PlaceKind.ELEVATOR -> getString(R.string.in_elevator_title)
         PlaceKind.STAIRS -> getString(R.string.in_stairs_title)
         PlaceKind.AED -> getString(R.string.in_aed_title)
+        PlaceKind.RESTROOM_MEN -> getString(
+            if (p.nodeIds.any(accessibleRestrooms()::contains)) {
+                R.string.in_restroom_men_accessible
+            } else {
+                R.string.in_restroom_men
+            },
+        )
+        PlaceKind.RESTROOM_WOMEN -> getString(
+            if (p.nodeIds.any(accessibleRestrooms()::contains)) {
+                R.string.in_restroom_women_accessible
+            } else {
+                R.string.in_restroom_women
+            },
+        )
+        PlaceKind.RESTROOM_ACCESSIBLE -> getString(R.string.in_restroom_accessible)
     }
 
     private fun placeKind(p: Place): String {
@@ -4099,6 +4221,9 @@ class IndoorNavActivity : ComponentActivity() {
         PlaceKind.ELEVATOR -> R.drawable.ic_elevator
         PlaceKind.STAIRS -> R.drawable.ic_stairs
         PlaceKind.AED -> R.drawable.ic_heart
+        PlaceKind.RESTROOM_MEN -> R.drawable.ic_man
+        PlaceKind.RESTROOM_WOMEN -> R.drawable.ic_woman
+        PlaceKind.RESTROOM_ACCESSIBLE -> R.drawable.ic_accessible
     }
 
     private fun maneuverText(m: Maneuver, stepsUntil: Int): String = getString(
@@ -4127,6 +4252,163 @@ class IndoorNavActivity : ComponentActivity() {
      * answer. Elevators differ (banks serve different wings), so with more than one on the
      * map every elevator gets a pin and a row, and the user picks.
      */
+    private fun chipFor(kind: PlaceKind, kinds: Set<PlaceKind>) =
+        kind in kinds ||
+            (kind == PlaceKind.RESTROOM_MEN && kinds.any { it in RESTROOM_KINDS })
+
+    /** Doors of restrooms with the wheelchair sign (each is a men's or a women's too). */
+    private fun accessibleRestrooms(): Set<String> =
+        places.filter { it.kind == PlaceKind.RESTROOM_ACCESSIBLE }.flatMap { it.nodeIds }.toSet()
+
+    /** Places pinned by a chooser (restrooms, elevators): a tap on a pin opens its place. */
+    private var choicePlaces: List<Place> = emptyList()
+
+    /**
+     * The Restroom chip: Men or Women (and, as a switch, wheelchair accessible only) picks
+     * which restrooms to show; every one on this floor that matches is pinned and listed,
+     * nearest first. A row or a pin opens that restroom. The choice is remembered.
+     */
+    private fun openRestroomChooser() {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val accessibleOnly = prefs.getBoolean(PREF_RESTROOM_ACCESSIBLE, false)
+        val kind = prefs.getString(PREF_RESTROOM, null)
+            ?.let { name -> RESTROOM_KINDS.firstOrNull { it.name == name } }
+            ?: PlaceKind.RESTROOM_MEN
+        val accessible = accessibleRestrooms()
+        val shown = places.filter {
+            it.kind == kind && (!accessibleOnly || it.nodeIds.any(accessible::contains))
+        }.sortedBy { walkPx[it.key] ?: Double.MAX_VALUE }
+        stopNavigation(toBrowse = false)
+        place = null
+        map.route = emptyList()
+        clearRoomTint()
+        map.pin = null
+        map.pinLabel = null
+        choicePlaces = shown
+        map.choicePins = shown.map { it.position }
+        show(Screen.PLACE)
+        if (shown.isNotEmpty()) map.fit(shown.map { it.position })
+        // Men | Women: two halves of one control, the chosen one filled.
+        fun segment(k: PlaceKind) = LinearLayout(this).apply {
+            val on = k == kind
+            val men = k == PlaceKind.RESTROOM_MEN
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            background = pressable(rounded(if (on) Ui.ACCENT else Color.TRANSPARENT, radiusDp = 14))
+            val ink = if (on) Ui.ON_ACCENT else Ui.INK
+            addView(
+                ImageView(context).apply {
+                    setImageDrawable(
+                        icon(if (men) R.drawable.ic_man else R.drawable.ic_woman, ink, 20)
+                    )
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },
+                LinearLayout.LayoutParams(dp(20), dp(20)),
+            )
+            addView(
+                text(Ui.BODY, ink, bold = true).apply {
+                    setText(
+                        if (men) {
+                            R.string.in_restroom_men_short
+                        } else {
+                            R.string.in_restroom_women_short
+                        },
+                    )
+                },
+                LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(8) },
+            )
+            isSelected = on
+            contentDescription = getString(
+                if (men) R.string.in_restroom_men else R.string.in_restroom_women,
+            )
+            setOnClickListener {
+                if (!on) {
+                    prefs.edit().putString(PREF_RESTROOM, k.name).apply()
+                    openRestroomChooser()
+                }
+            }
+        }
+        val segments = LinearLayout(this).apply {
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = rounded(Ui.SURFACE_RAISED, radiusDp = 18)
+            RESTROOM_KINDS.forEachIndexed { i, k ->
+                addView(
+                    segment(k),
+                    LinearLayout.LayoutParams(0, WRAP, 1f).apply { if (i > 0) marginStart = dp(4) },
+                )
+            }
+        }
+        // "Wheelchair accessible only": the sign and a switch, when this floor has any.
+        val toggle = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+            setPadding(dp(4), 0, 0, 0)
+            background = pressable(rounded(Color.TRANSPARENT, radiusDp = 12))
+            val switch = android.widget.Switch(context).apply {
+                isChecked = accessibleOnly
+                isClickable = false
+                isFocusable = false
+            }
+            addView(
+                ImageView(context).apply {
+                    setImageDrawable(icon(R.drawable.ic_accessible, Ui.ACCENT, 20))
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },
+                LinearLayout.LayoutParams(dp(20), dp(20)),
+            )
+            addView(
+                text(Ui.BODY).apply { setText(R.string.in_restroom_accessible_only) },
+                LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(12) },
+            )
+            addView(switch)
+            contentDescription = getString(R.string.in_restroom_accessible_only)
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View,
+                    info: android.view.accessibility.AccessibilityNodeInfo,
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.isCheckable = true
+                    info.isChecked = accessibleOnly
+                }
+            }
+            setOnClickListener {
+                prefs.edit().putBoolean(PREF_RESTROOM_ACCESSIBLE, !accessibleOnly).apply()
+                openRestroomChooser()
+            }
+            visibility = shown(accessible.isNotEmpty())
+        }
+        val where = floor?.let { ordinalFloor(it.level) }
+            ?: mapName
+            ?: getString(R.string.in_building)
+        val rows = if (shown.isEmpty()) {
+            listOf(
+                text(Ui.BODY, Ui.INK_SECONDARY).apply {
+                    setText(R.string.in_restroom_none)
+                }.withMargins(top = 8, bottom = 8),
+            )
+        } else {
+            shown.map { resultRow(PlaceMatch(it, null)) }
+        }
+        setSheet(
+            text(Ui.HEADING, bold = true).apply {
+                setText(R.string.in_restroom)
+                markHeading()
+            },
+            text(Ui.CAPTION, Ui.INK_SECONDARY).apply {
+                text = resources.getQuantityString(
+                    R.plurals.in_restroom_count,
+                    shown.size,
+                    shown.size,
+                    where,
+                )
+            }.withMargins(top = 2, bottom = 12),
+            segments,
+            toggle.withMargins(top = 4),
+            *rows.toTypedArray(),
+        )
+    }
+
     private fun openNearest(kind: PlaceKind) {
         val reachable = places.filter { it.kind == kind && walkPx[it.key] != null }
             .sortedBy { walkPx.getValue(it.key) }
@@ -4142,6 +4424,7 @@ class IndoorNavActivity : ComponentActivity() {
         clearRoomTint()
         map.pin = null
         map.pinLabel = null
+        choicePlaces = choices
         map.choicePins = choices.map { it.position }
         show(Screen.PLACE)
         map.fit(choices.map { it.position })
@@ -4266,6 +4549,7 @@ class IndoorNavActivity : ComponentActivity() {
 
         /** Tap reach around an exit, elevator or AED, as a multiple of a door's. */
         private const val FEATURE_TAP_REACH = 2.5
+        private const val LABEL_TAP_SLACK_PX = 4.0
         private const val SLOW_UI_MS = 16.0
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
         private const val STEP_PERMISSION = 8
@@ -4284,6 +4568,12 @@ class IndoorNavActivity : ComponentActivity() {
         private const val CORRIDOR_HALF_WIDTH_SHARE = 0.01
         private const val PREFS = "indoor_nav"
         private const val PREF_VOICE = "voice_on"
+        private const val PREF_RESTROOM = "restroom_kind"
+        private val RESTROOM_KINDS = listOf(
+            PlaceKind.RESTROOM_MEN,
+            PlaceKind.RESTROOM_WOMEN,
+        )
+        private const val PREF_RESTROOM_ACCESSIBLE = "restroom_accessible_only"
 
         /** Prefix of the remembered start for a map (see [originKey]). */
         private const val PREF_ORIGIN = "origin:"

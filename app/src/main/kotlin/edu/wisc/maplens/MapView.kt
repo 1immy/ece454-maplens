@@ -286,6 +286,11 @@ class MapView(context: Context) : View(context) {
     /** Fit the whole map in the view. */
     fun showAll() {
         val image = bitmap ?: return invalidate()
+        // Not laid out yet (the map arrives before the screen has its size): fit once it is.
+        if (width == 0 || height == 0) {
+            post { if (bitmap === image) showAll() }
+            return
+        }
         fit(RectF(0f, 0f, image.width.toFloat(), image.height.toFloat()), margin = 0f)
     }
 

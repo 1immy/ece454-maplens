@@ -15,8 +15,11 @@ import edu.wisc.maplens.model.Route
 fun normalizeLabel(label: String): String =
     label.trim().uppercase().filter { it.isLetterOrDigit() || it == '-' }
 
-/** Room numbers like 3650 or 3539A; excludes markers such as OFFMAP and TO-EXIT. */
-private val ROOM_NUMBER = Regex("""\d{3,4}[A-Z]?""")
+/**
+ * Room numbers like 3650 or 3539A, and basement rooms like B651 or B7; excludes markers such
+ * as OFFMAP and TO-EXIT.
+ */
+private val ROOM_NUMBER = Regex("""\d{3,4}[A-Z]?|B\d{1,3}[A-Z]?""")
 
 /** Every node carrying [label] (after [normalizeLabel]), in graph order, without duplicates. */
 fun FloorGraph.nodesForLabel(label: String): List<String> {
