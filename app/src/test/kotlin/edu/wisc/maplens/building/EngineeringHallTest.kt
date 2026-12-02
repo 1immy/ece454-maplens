@@ -158,7 +158,14 @@ class EngineeringHallTest {
     fun `floors share one frame so each shaft is in the same place on every floor`() {
         // One scale for the building and every image the same size.
         assertEquals(1, building.floors.map { it.stepLengthPx }.toSet().size)
-        val sizes = building.floors.map { jpegSize(File(folder, it.image)) }.toSet()
+        // CI checks out without Git LFS: the images are then pointer files, so their size is
+        // only checked where they are present, and the frame falls back to the plan's size.
+        val images = building.floors.map { File(folder, it.image) }
+        val sizes = if (images.any(::isLfsPointer)) {
+            setOf(FRAME_WIDTH to FRAME_HEIGHT)
+        } else {
+            images.map(::jpegSize).toSet()
+        }
         assertEquals(1, sizes.size, "image sizes $sizes")
         // Posters are drawn by hand, so a shaft's door may sit a little apart floor to floor:
         // within 90 px, about 8 m (the 4th floor main stairs open off a landing), mostly far less.
@@ -197,6 +204,9 @@ class EngineeringHallTest {
     }
 
     /** Width and height from a baseline JPEG's SOF0 / SOF2 header, with no image library. */
+    private fun isLfsPointer(file: File): Boolean =
+        file.length() < 1024 && file.readText().startsWith("version https://git-lfs")
+
     private fun jpegSize(file: File): Pair<Int, Int> {
         val b = file.readBytes()
         var i = 2
@@ -252,4 +262,10 @@ class EngineeringHallTest {
 
     private fun FloorGraph.nodesForLabelOrFail(label: String): String =
         landmarks.first { it.label == label }.nodeId
+
+    private companion object {
+        /** The shared frame every Engineering Hall floor is straightened onto. */
+        const val FRAME_WIDTH = 2000
+        const val FRAME_HEIGHT = 1076
+    }
 }
