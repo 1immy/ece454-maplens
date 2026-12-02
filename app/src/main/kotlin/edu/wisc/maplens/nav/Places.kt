@@ -8,7 +8,23 @@ import edu.wisc.maplens.routing.nodesForLabel
 import edu.wisc.maplens.routing.normalizeLabel
 import edu.wisc.maplens.routing.roomDestinations
 
-enum class PlaceKind { ROOM, EXIT, ELEVATOR, AED }
+enum class PlaceKind {
+    ROOM,
+    EXIT,
+    ELEVATOR,
+    STAIRS,
+    AED,
+    RESTROOM_MEN,
+    RESTROOM_WOMEN,
+    RESTROOM_ACCESSIBLE,
+}
+
+/** Landmark labels that mark a restroom's door (the poster's figures): not room numbers. */
+const val RESTROOM_MEN_LABEL = "RESTROOM-MEN"
+const val RESTROOM_WOMEN_LABEL = "RESTROOM-WOMEN"
+
+/** A restroom with the wheelchair sign: labelled so too, on the same door. */
+const val RESTROOM_ACCESSIBLE_LABEL = "RESTROOM-ACCESSIBLE"
 
 /**
  * Something a user can search for and walk to: a room (routed by its label, so the nearest of
@@ -30,7 +46,7 @@ data class Place(
     val approximate: Boolean = false,
 )
 
-/** Every room with a door on the graph, then each exit, elevator and AED node. */
+/** Every room with a door on the graph, then each exit, elevator, AED and restroom. */
 fun FloorGraph.places(): List<Place> {
     val rooms = roomDestinations().map { label ->
         val doors = nodesForLabel(label)
@@ -48,14 +64,81 @@ fun FloorGraph.places(): List<Place> {
             val kind = when (node.type) {
                 NodeType.EXIT -> PlaceKind.EXIT
                 NodeType.ELEVATOR -> PlaceKind.ELEVATOR
+                NodeType.STAIRS -> PlaceKind.STAIRS
                 NodeType.AED -> PlaceKind.AED
                 else -> null
             } ?: return@mapNotNull null
             Place("${kind.name.lowercase()}:${node.id}", kind, null, listOf(node.id), node.position)
         }
         .sortedBy { it.key }
-    return rooms + features
+    // A restroom is a landmark on its door: one place per door, so the nearest one wins.
+    val restrooms = landmarks.mapNotNull { mark ->
+        val kind = when (normalizeLabel(mark.label)) {
+            RESTROOM_MEN_LABEL -> PlaceKind.RESTROOM_MEN
+            RESTROOM_WOMEN_LABEL -> PlaceKind.RESTROOM_WOMEN
+            RESTROOM_ACCESSIBLE_LABEL -> PlaceKind.RESTROOM_ACCESSIBLE
+            else -> null
+        } ?: return@mapNotNull null
+        val node = nodes[mark.nodeId] ?: return@mapNotNull null
+        Place("${kind.name.lowercase()}:${node.id}", kind, null, listOf(node.id), node.position)
+    }.distinctBy { it.key }.sortedBy { it.key }
+    return rooms + features + restrooms
 }
+
+/**
+ * Walking distance (px) from [from] to each of [all] that can be reached: one Dijkstra pass
+ * over the whole floor, then each place's nearest door. Same lengths as routing to each place
+ * one by one, without one search per place (a floor has ~150 of them).
+ */
+fun FloorGraph.walkingDistances(from: String, all: List<Place>): Map<String, Double> {
+    if (from !in nodes) return emptyMap()
+    val adjacency = adjacency()
+    val best = HashMap<String, Double>(nodes.size * 2).apply { put(from, 0.0) }
+    val queue = java.util.PriorityQueue<Pair<String, Double>>(compareBy { it.second })
+    queue.add(from to 0.0)
+    while (queue.isNotEmpty()) {
+        val (node, cost) = queue.poll() ?: break
+        if (cost > best.getValue(node)) continue
+        for ((edge, next) in adjacency[node].orEmpty()) {
+            val c = cost + edge.lengthPx
+            if (c < (best[next] ?: Double.POSITIVE_INFINITY)) {
+                best[next] = c
+                queue.add(next to c)
+            }
+        }
+    }
+    return all.mapNotNull { p ->
+        p.nodeIds.mapNotNull { best[it] }.minOrNull()?.let { p.key to it }
+    }
+        .toMap()
+}
+
+/**
+ * Where a walk from room door [door] starts: a door at the end of a walkway into the room is
+ * stepped back to where that walkway leaves the corridor. Someone "at" a room stands in the
+ * corridor in front of it, so a person facing the room is told to turn a quarter, not to
+ * turn around and walk out of the doorway first. A door on the corridor itself is kept.
+ */
+fun FloorGraph.corridorAtDoor(door: String): String {
+    val adjacency = adjacency()
+    if (adjacency[door].orEmpty().size != 1) return door
+    var prev = door
+    var at = door
+    var walked = 0.0
+    while (true) {
+        val ways = adjacency[at].orEmpty().filter { it.second != prev || at == door }
+        if (at != door && adjacency[at].orEmpty().size != 2) return at
+        val (edge, next) = ways.singleOrNull() ?: return door
+        walked += edge.lengthPx
+        // Longer than a doorway walkway: the door is at a corridor's end, keep it.
+        if (walked > MAX_WALKWAY_PX) return door
+        prev = at
+        at = next
+    }
+}
+
+/** Longest doorway walkway stepped back along (door gap to corridor centre line). */
+private const val MAX_WALKWAY_PX = 80.0
 
 /** The labelled room nearest to [point] in a straight line, to describe where a feature is. */
 fun FloorGraph.nearestRoomLabel(point: PixelPoint): String? {
@@ -117,11 +200,18 @@ class PlaceSearch(
         places.filter { it.kind != PlaceKind.ROOM && walkPx(it) != null }.map { it.kind }.toSet()
 
     companion object {
+        private val RESTROOM_WORDS =
+            listOf("RESTROOM", "TOILET", "BATHROOM", "WASHROOM", "WC", "LAVATORY")
         private val KEYWORDS = mapOf(
             PlaceKind.ROOM to emptyList(),
-            PlaceKind.EXIT to listOf("EXIT", "EMERGENCY", "STAIRS", "OUT"),
+            PlaceKind.EXIT to listOf("EXIT", "EMERGENCY", "OUT"),
             PlaceKind.ELEVATOR to listOf("ELEVATOR", "LIFT"),
+            PlaceKind.STAIRS to listOf("STAIRS", "STAIRWAY", "STAIRCASE", "STEPS"),
             PlaceKind.AED to listOf("AED", "DEFIBRILLATOR", "FIRST AID"),
+            PlaceKind.RESTROOM_MEN to RESTROOM_WORDS + listOf("MEN", "MENS", "MEN'S"),
+            PlaceKind.RESTROOM_WOMEN to RESTROOM_WORDS + listOf("WOMEN", "WOMENS", "WOMEN'S"),
+            PlaceKind.RESTROOM_ACCESSIBLE to
+                RESTROOM_WORDS + listOf("ACCESSIBLE", "WHEELCHAIR", "ADA", "DISABLED"),
         )
 
         /** "Room 34" and "rm34" both search for "34"; feature words keep their spaces. */
@@ -140,7 +230,14 @@ class PlaceSearch(
  * corridor point; landmarks keep their node ids, so every room still routes and lists.
  */
 fun FloorGraph.startingAt(nodeId: String): FloorGraph {
-    if (nodeId == startNodeId || nodeId !in nodes) return this
+    if (nodeId !in nodes) return this
+    if (nodeId == startNodeId) {
+        // Already the start, but maybe not marked one: a bundled floor's stand-in start is its
+        // main elevator, and a walk from there must still begin at a START node.
+        val node = nodes.getValue(nodeId)
+        if (node.type == NodeType.START) return this
+        return copy(nodes = nodes + (nodeId to node.copy(type = NodeType.START)))
+    }
     val poster = nodes.getValue(startNodeId)
     val ways = adjacency()[poster.id].orEmpty().size
     val plain = poster.copy(type = if (ways >= 2) NodeType.JUNCTION else NodeType.DEAD_END)

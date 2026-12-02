@@ -32,8 +32,9 @@ internal fun Context.suggestedMapName(graph: FloorGraph): String {
     )
 }
 
-/** 1st, 2nd, 3rd, 4th … 11th, 12th, 13th, 21st. */
+/** basement (0), 1st, 2nd, 3rd, 4th … 11th, 12th, 13th, 21st. */
 internal fun ordinalFloor(n: Int): String {
+    if (n == 0) return "basement"
     val suffix = when {
         n % 100 in 11..13 -> "th"
         n % 10 == 1 -> "st"

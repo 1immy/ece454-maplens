@@ -30,6 +30,23 @@
   <string name="in_nearest_exit">Nearest exit</string>
   <string name="in_elevator">Elevator</string>
   <string name="in_aed">AED</string>
+  <string name="in_restroom">Restroom</string>
+  <string name="in_restroom_men">Men\'s restroom</string>
+  <string name="in_restroom_women">Women\'s restroom</string>
+  <string name="in_restroom_men_short">Men</string>
+  <string name="in_restroom_women_short">Women</string>
+  <string name="in_restroom_accessible">Accessible restroom</string>
+  <string name="in_restroom_accessible_short">Accessible</string>
+  <string name="in_restroom_accessible_only">Wheelchair accessible only</string>
+  <string name="in_restroom_men_accessible">Accessible men\'s restroom</string>
+  <string name="in_restroom_women_accessible">Accessible women\'s restroom</string>
+  <string name="in_restroom_body">Nearest on the %1$s</string>
+  <string name="in_restroom_far">%1$d min · %2$d m</string>
+  <string name="in_restroom_none">None on this floor</string>
+  <plurals name="in_restroom_count">
+    <item quantity="one">%1$d on the %2$s</item>
+    <item quantity="other">%1$d on the %2$s, nearest first</item>
+  </plurals>
   <string name="in_nearby">Nearby</string>
   <string name="in_results">Results</string>
   <string name="in_no_results">No room matches \"%1$s\"</string>
@@ -47,6 +64,36 @@
   <string name="in_choose_elevator">%1$d elevators</string>
   <string name="in_choose_elevator_body">Tap a pin or pick one below.</string>
   <string name="in_aed_title">AED (defibrillator)</string>
+  <string name="in_stairs_title">Stairs</string>
+
+  <!-- Bundled buildings: floors, stairs and elevators between them. -->
+  <string name="building_floor_name">%1$s · %2$s</string>
+  <string name="floor_basement_short">B</string>
+  <string name="in_building_pick_start">Tap Start point, or a room on the map, to say where you are</string>
+  <string name="in_floor_picker">Floor</string>
+  <string name="in_floor_picker_current">%1$s. Change floor</string>
+  <string name="in_other_floors">Other floors</string>
+  <string name="in_connector_kind">Goes to the %1$s</string>
+  <string name="in_via_fastest">Fastest</string>
+  <string name="in_via_elevator">Elevator</string>
+  <string name="in_via_stairs">Stairs</string>
+  <string name="in_transfer_title">%1$s · %2$s</string>
+  <string name="in_away_line">You\'re at %1$s, %2$s. Pick a room on any floor for directions</string>
+  <string name="in_away_from">From %1$s, %2$s</string>
+  <string name="in_walk_summary_away">%1$d min · %2$d m walking from where you are</string>
+  <string name="in_transfer_line">%1$s, then %2$d m to %3$s</string>
+  <string name="in_transfer_then">Then %1$d m to %2$s.</string>
+  <string name="in_take_elevator">Take the elevator to the %1$s</string>
+  <string name="in_take_stairs_up">Take the stairs up to the %1$s</string>
+  <string name="in_take_stairs_down">Take the stairs down to the %1$s</string>
+  <string name="in_on_floor">I\'m on the %1$s</string>
+  <string name="in_cue_elevator">at the elevator to the %1$s</string>
+  <string name="in_cue_stairs_up">at the stairs up to the %1$s</string>
+  <string name="in_cue_stairs_down">at the stairs down to the %1$s</string>
+  <string name="in_floor_arrived">You\'re on the %1$s</string>
+  <string name="in_floor_continue">You\'re on the %1$s. Route to %2$s</string>
+  <string name="in_demo_walks">Demo walks on this floor</string>
+  <string name="in_demo_walk">%1$s → %2$s</string>
   <string name="in_near_room">%1$s · near room %2$s</string>
   <string name="in_feature_kind">Engineering Hall, floor 3</string>
   <string name="in_walk_summary">%1$d min · %2$d m from START</string>
@@ -79,8 +126,8 @@
   <string name="in_minutes">%1$d min</string>
   <string name="in_meters_paren">(%1$d m)</string>
   <plurals name="in_route_line">
-    <item quantity="one">%1$d step · indoors, floor 3</item>
-    <item quantity="other">%1$d steps · indoors, floor 3</item>
+    <item quantity="one">%1$d step · indoors</item>
+    <item quantity="other">%1$d steps · indoors</item>
   </plurals>
   <string name="in_steps">Steps</string>
   <string name="in_step_row">%1$s %2$s</string>
@@ -496,6 +543,8 @@
   <string name="home_map_pin">Pin to top</string>
   <string name="home_map_unpin">Unpin</string>
   <string name="home_pinned">Pinned</string>
+  <string name="home_building_detail">%1$d floors · %2$s</string>
+  <string name="home_building_badge">Built in · works offline</string>
   <string name="home_other_maps">Other maps</string>
   <string name="home_select">Select</string>
   <string name="home_select_all">Select all</string>

@@ -137,4 +137,86 @@ class PlaceSearchTest {
     fun `nearest room label describes a feature's location`() {
         assertEquals("3418", graph.nearestRoomLabel(PixelPoint(52.0, 0.0)))
     }
+
+    @Test
+    fun `restrooms are places by kind and the nearest one of each kind is found`() {
+        val g = graph.copy(
+            landmarks = graph.landmarks + listOf(
+                Landmark("RESTROOM-MEN", "D3", 1f),
+                Landmark("RESTROOM-MEN", "D1", 1f),
+                Landmark("restroom-women", "D4", 1f),
+            ),
+        )
+        val all = g.places()
+        // Not rooms: the room list is unchanged.
+        assertEquals(
+            listOf("1341", "3418", "3540", "3541"),
+            all.filter {
+                it.kind == PlaceKind.ROOM
+            }.map { it.label }
+        )
+        val men = all.filter { it.kind == PlaceKind.RESTROOM_MEN }
+        assertEquals(setOf("D1", "D3"), men.map { it.nodeIds.single() }.toSet())
+        val s = PlaceSearch(all) { it.position.distanceTo(PixelPoint(0.0, 0.0)) }
+        assertEquals("D1", s.nearest(PlaceKind.RESTROOM_MEN)!!.nodeIds.single())
+        assertEquals("D4", s.nearest(PlaceKind.RESTROOM_WOMEN)!!.nodeIds.single())
+        assertTrue(PlaceKind.RESTROOM_WOMEN in s.available())
+        // "toilet" finds both kinds; "women" only the women's.
+        assertEquals(3, s.search("toilet").size)
+        assertEquals(listOf(PlaceKind.RESTROOM_WOMEN), s.search("women").map { it.place.kind })
+    }
+
+    @Test
+    fun `walking distances in one pass match routing to each place`() {
+        val file = listOf("..", ".")
+            .map { File(it, "data/fixtures/maps/buildings/engineering-hall") }
+            .map { File(it, "floor-2.graph.json") }
+            .firstOrNull { it.exists() } ?: return
+        val g = FloorGraphJson.decode(file.readText())
+        val all = g.places()
+        val router = AStarRouter()
+        val fast = g.walkingDistances(g.startNodeId, all)
+        for (p in all) {
+            val route = if (p.label != null) {
+                router.routeToLabel(g, g.startNodeId, p.label!!)
+            } else {
+                router.route(g, g.startNodeId, p.nodeIds.first())
+            }
+            assertEquals(route == null, p.key !in fast, p.key)
+            if (route != null) assertEquals(route.lengthPx, fast.getValue(p.key), 1e-6, p.key)
+        }
+    }
+
+    @Test
+    fun `a room start steps back from its doorway walkway to the corridor`() {
+        // Corridor A - J - B along x; a walkway J - W - R up into a room; door C on the corridor.
+        val pts = mapOf(
+            "A" to PixelPoint(0.0, 0.0),
+            "J" to PixelPoint(50.0, 0.0),
+            "B" to PixelPoint(100.0, 0.0),
+            "W" to PixelPoint(50.0, -10.0),
+            "R" to PixelPoint(50.0, -20.0),
+        )
+        val nodes = pts.mapValues { (id, at) ->
+            Node(id, at, if (id == "R") NodeType.DOOR else NodeType.JUNCTION)
+        }
+        fun e(a: String, b: String) = Edge(
+            "$a$b",
+            a,
+            b,
+            listOf(pts.getValue(a), pts.getValue(b)),
+            pts.getValue(a).distanceTo(pts.getValue(b)),
+        )
+        val g = FloorGraph(
+            buildingId = "t",
+            floor = "1",
+            nodes = nodes,
+            edges = listOf(e("A", "J"), e("J", "B"), e("J", "W"), e("W", "R")),
+            landmarks = listOf(Landmark("1100", "R", 1f)),
+            startNodeId = "A",
+        )
+        assertEquals("J", g.corridorAtDoor("R"))
+        // A node on the corridor (two ways out) is already in the corridor.
+        assertEquals("J", g.corridorAtDoor("J"))
+    }
 }

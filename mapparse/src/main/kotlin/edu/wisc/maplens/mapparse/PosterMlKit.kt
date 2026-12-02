@@ -46,15 +46,24 @@ internal object PosterMlKit {
         // Word and sign patches come from the image alone, so they are found while ML Kit reads.
         val wordRegions = Background { roomWordRegions(bgr) }
         val signPatches = Background { exitPatches(bgr) }
-        val first = try {
+        // Narrow rooms print their number up the wall (EH's 3204, 4600): those patches too.
+        val tallRegions = Background { sidewaysWordRegions(bgr) }
+        val turnedWhole = Background { sidewaysRooms(poster) }
+        val upright = try {
             read(poster)
         } catch (failure: Throwable) {
             wordRegions.cancel()
             signPatches.cancel()
+            tallRegions.cancel()
+            turnedWhole.cancel()
             throw failure
         }
         timer.mark("mlkit")
-        val floor = posterFloor(first)
+        val floor = posterFloor(upright)
+        // The whole poster read turned finds sideways numbers that are large enough; the tall
+        // patches below (enlarged in the mosaic) find the small ones.
+        val first = upright + keepSideways(turnedWhole.await(), upright, floor)
+        timer.mark("sideways whole")
         val rooms = distinctRooms(first, floor)
         // Legend lines ("2341, 3040, B222, B335") are lists, never labels on the plan.
         val prose = first.filter {
@@ -68,14 +77,36 @@ internal object PosterMlKit {
         val exits = signPatches.await().filter { patch ->
             first.none { isExitText(it.text) && patch.contains(it.box.centerX(), it.box.centerY()) }
         }
+        // A sideways patch goes in turned both ways: which way the print runs isn't known.
+        val tall = tallRegions.await().filter { region ->
+            first.none { Rect.intersects(region, it.box) && normalizeRoom(it.text) != null }
+        }
         val cells = words.map { it to false } + exits.map { it to true }
-        timer.mark("regions (${words.size} words, ${exits.size} signs)")
-        val second = mosaicRead(bgr, cells.map { it.first }, cells.map { it.second })
+        val turns = List(cells.size) { 0 } + tall.flatMap { listOf(90, 270) }
+        val regions = cells.map { it.first } + tall.flatMap { listOf(it, it) }
+        timer.mark("regions (${words.size} words, ${exits.size} signs, ${tall.size} sideways)")
+        val second = mosaicRead(
+            bgr,
+            regions,
+            cells.map { it.second } + tall.flatMap {
+                listOf(false, false)
+            },
+            turns
+        )
         timer.mark("mosaic")
-        val small = second.filter { (cell, _) -> !cells[cell].second }.map { it.second }
-            .filter { reading ->
-                normalizeRoom(reading.text)?.let { floor == null || it.first() == floor } == true
-            }
+        val onFloor = { reading: PosterReading ->
+            normalizeRoom(reading.text)?.let { floor == null || it.first() == floor } == true
+        }
+        val sideways = bestSideways(
+            second.filter { (cell, _) -> cell >= cells.size }
+                .map { (cell, reading) -> (cell - cells.size) / 2 to reading }
+                .filter { onFloor(it.second) },
+            tall,
+        )
+        val small = second.filter { (cell, _) -> cell < cells.size && !cells[cell].second }
+            .map { it.second }
+            .filter(onFloor)
+            .plus(sideways)
             .map { it.copy(possible = it.confidence < SMALL_SURE) }
         // What ML Kit still left unread, the slower but sharper PP-OCR recognizer reads: only
         // those few patches, and alongside corridor extraction, so it adds no waiting.
@@ -84,7 +115,9 @@ internal object PosterMlKit {
             readNow.none { region.contains(it.box.centerX(), it.box.centerY()) }
         }
         val signs = second
-            .filter { (cell, reading) -> cells[cell].second && isExitLike(reading.text) }
+            .filter { (cell, reading) ->
+                cell < cells.size && cells[cell].second && isExitLike(reading.text)
+            }
             .map { (cell, reading) -> reading.copy(text = "EXIT", box = Rect(cells[cell].first)) }
             .distinctBy { it.box }
         // Red patches ML Kit could not read as EXIT get two crops each, in the same pass: the
@@ -170,6 +203,8 @@ internal object PosterMlKit {
         bgr: Mat,
         regions: List<Rect>,
         light: List<Boolean>,
+        /** Clockwise quarter turns per region (0, 90 or 270); sideways print reads level. */
+        turns: List<Int> = List(regions.size) { 0 },
     ): List<Pair<Int, PosterReading>> {
         if (regions.isEmpty()) return emptyList()
         data class Cell(val index: Int, val source: Rect, val at: Rect, val scale: Double)
@@ -178,9 +213,13 @@ internal object PosterMlKit {
         var y = GAP
         var rowHeight = 0
         for ((i, r) in regions.withIndex()) {
-            val scale = (CELL_HEIGHT.toDouble() / r.height()).coerceIn(1.0, MAX_SCALE)
-            val w = (r.width() * scale).toInt()
-            val h = (r.height() * scale).toInt()
+            val sideways = turns[i] != 0
+            // Once turned, the region's width is the print's height.
+            val across = if (sideways) r.width() else r.height()
+            val along = if (sideways) r.height() else r.width()
+            val scale = (CELL_HEIGHT.toDouble() / across).coerceIn(1.0, MAX_SCALE)
+            val w = (along * scale).toInt()
+            val h = (across * scale).toInt()
             if (x + w + GAP > SHEET_WIDTH) {
                 x = GAP
                 y += rowHeight + GAP
@@ -208,7 +247,13 @@ internal object PosterMlKit {
                 val right = src.right.coerceAtMost(gray.cols())
                 val bottom = src.bottom.coerceAtMost(gray.rows())
                 if (right <= left || bottom <= top) continue
-                val crop = mats.own(gray.submat(top, bottom, left, right))
+                var crop = mats.own(gray.submat(top, bottom, left, right))
+                when (turns[c.index]) {
+                    90 -> crop = mats.mat().also { Core.rotate(crop, it, Core.ROTATE_90_CLOCKWISE) }
+                    270 -> crop = mats.mat().also {
+                        Core.rotate(crop, it, Core.ROTATE_90_COUNTERCLOCKWISE)
+                    }
+                }
                 val big = mats.mat()
                 Imgproc.resize(
                     crop,
@@ -239,6 +284,17 @@ internal object PosterMlKit {
                 val cx = reading.box.centerX()
                 val cy = reading.box.centerY()
                 val cell = cells.firstOrNull { it.at.contains(cx, cy) } ?: return@mapNotNull null
+                // A turned cell's read covers the whole patch: its box is the patch, unpadded.
+                if (turns[cell.index] != 0) {
+                    val s = cell.source
+                    val box = Rect(
+                        s.left + PATCH_PAD,
+                        s.top + PATCH_PAD,
+                        s.right - PATCH_PAD,
+                        s.bottom - PATCH_PAD
+                    )
+                    return@mapNotNull cell.index to reading.copy(box = box)
+                }
                 fun back(v: Int, from: Int, to: Int) = to + ((v - from) / cell.scale).toInt()
                 val box = Rect(
                     back(reading.box.left, cell.at.left, cell.source.left)
@@ -253,6 +309,88 @@ internal object PosterMlKit {
         } finally {
             sheet.recycle()
         }
+    }
+
+    /**
+     * Room numbers printed sideways: [poster] read turned a quarter turn each way, each box
+     * mapped back onto the unturned poster. Only boxes that are tall on the poster are kept, so
+     * a level number ML Kit also manages to read turned is not counted twice.
+     */
+    private fun sidewaysRooms(poster: Bitmap): List<PosterReading> =
+        listOf(90, 270).flatMap { degrees ->
+            val turned = Bitmap.createBitmap(
+                poster,
+                0,
+                0,
+                poster.width,
+                poster.height,
+                Matrix().apply { postRotate(degrees.toFloat()) },
+                true,
+            )
+            try {
+                read(turned).mapNotNull { reading ->
+                    if (normalizeRoom(reading.text) == null) return@mapNotNull null
+                    val box = unturn(reading.box, degrees, poster.width, poster.height)
+                    reading.copy(box = box).takeIf { box.height() >= SIDEWAYS_TALL * box.width() }
+                }
+            } finally {
+                turned.recycle()
+            }
+        }
+
+    /**
+     * A box read on the poster turned clockwise by [degrees] (90 or 270), back on the unturned
+     * [width] x [height] poster.
+     */
+    private fun unturn(box: Rect, degrees: Int, width: Int, height: Int): Rect = when (degrees) {
+        // Clockwise: (x, y) went to (height - y, x).
+        90 -> Rect(box.top, height - box.right, box.bottom, height - box.left)
+        // Counter-clockwise: (x, y) went to (y, width - x).
+        270 -> Rect(width - box.bottom, box.left, width - box.top, box.right)
+        else -> error("unturn handles quarter turns only, not $degrees")
+    }
+
+    /**
+     * The [sideways] reads worth adding to [upright]: on this poster's [floor] (a sideways
+     * number read the wrong way up comes out as a different, usually off-floor, number) and
+     * not on top of a number already read level. Where both turns read the same spot, the more
+     * confident read wins.
+     */
+    private fun keepSideways(
+        sideways: List<PosterReading>,
+        upright: List<PosterReading>,
+        floor: Char?,
+    ): List<PosterReading> {
+        val levelRooms = upright.filter { normalizeRoom(it.text) != null }
+        val kept = mutableListOf<PosterReading>()
+        for (r in sideways.sortedByDescending { it.confidence }) {
+            val label = normalizeRoom(r.text) ?: continue
+            if (floor != null && label.first() != floor) continue
+            if ((levelRooms + kept).any { Rect.intersects(it.box, r.box) }) continue
+            kept += r.copy(text = label)
+        }
+        return kept
+    }
+
+    /**
+     * One room per sideways patch from the reads of its two turns ([reads] pairs a patch
+     * index in [patches] with a read): the more confident room number. Print read the wrong
+     * way up seldom comes out as a room number on the poster's floor, and when it does it is
+     * read with less confidence than the right way. Two patches that overlap keep one read.
+     */
+    internal fun bestSideways(
+        reads: List<Pair<Int, PosterReading>>,
+        patches: List<Rect>,
+    ): List<PosterReading> {
+        val best = reads.filter { normalizeRoom(it.second.text) != null }
+            .groupBy { it.first }
+            .mapValues { (_, r) -> r.maxBy { it.second.confidence }.second }
+        val kept = mutableListOf<PosterReading>()
+        for ((i, r) in best.entries.sortedByDescending { it.value.confidence }) {
+            if (kept.any { Rect.intersects(it.box, patches[i]) }) continue
+            kept += r.copy(text = normalizeRoom(r.text)!!)
+        }
+        return kept
     }
 
     /** Loads ML Kit's model by reading a blank image, so a parse's first read doesn't. */
@@ -385,6 +523,12 @@ internal object PosterMlKit {
     private fun Float.orSure(): Float = if (this > 0f) this else DEFAULT_CONFIDENCE
 
     private const val DEFAULT_CONFIDENCE = 0.95f
+
+    /** A sideways read counts only where its box on the poster is this much taller than wide. */
+    private const val SIDEWAYS_TALL = 1.4
+
+    /** The margin [sidewaysWordRegions] puts around a patch, taken off a sideways read's box. */
+    private const val PATCH_PAD = 5
 
     /** Side of the blank image [warm] reads. */
     private const val WARM_SIDE = 64

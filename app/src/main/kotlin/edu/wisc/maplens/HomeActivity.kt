@@ -34,6 +34,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import edu.wisc.maplens.building.Building
+import edu.wisc.maplens.building.BuildingAssets
 import java.text.DateFormat
 import java.text.NumberFormat
 import java.util.Date
@@ -153,6 +155,10 @@ class HomeActivity : ComponentActivity() {
         selected.retainAll(saved.map { it.id }.toSet())
         val selecting = selected.isNotEmpty()
         val developer = AppMode.isDeveloper(this)
+        // Buildings the app ships with (Engineering Hall): pinned until the user unpins them.
+        val (pinnedBuildings, otherBuildings) = BuildingAssets.ids
+            .mapNotNull { id -> runCatching { BuildingAssets.load(this, id) }.getOrNull() }
+            .partition { BuildingAssets.isPinned(this, it.id) }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(if (selecting) 8 else 16), dp(16), dp(24))
@@ -178,32 +184,48 @@ class HomeActivity : ComponentActivity() {
                     spaced(top = 8),
                 )
                 addView(steps(), spaced(top = 24))
-            } else {
-                // Returning: the maps are what people came for.
-                val (pinned, others) = saved.partition { it.pinned }
-                if (pinned.isNotEmpty()) {
-                    addView(
-                        sectionHeader(R.string.home_pinned, pinned.size, select = !selecting),
-                        spaced(top = if (selecting) 8 else 16),
-                    )
-                    pinned.forEachIndexed { i, map ->
-                        addView(mapRow(map, selecting), spaced(top = if (i == 0) 12 else 8))
-                    }
+            }
+            // The maps are what people came for: bundled buildings and saved scans, pinned on
+            // top. Before the first scan, under the introduction.
+            val (pinned, others) = saved.partition { it.pinned }
+            val pinnedCount = pinned.size + pinnedBuildings.size
+            val othersCount = others.size + otherBuildings.size
+            if (pinnedCount > 0) {
+                addView(
+                    sectionHeader(
+                        R.string.home_pinned,
+                        pinnedCount,
+                        select = !selecting && pinned.isNotEmpty(),
+                    ),
+                    spaced(top = if (selecting) 8 else if (saved.isEmpty()) 24 else 16),
+                )
+                pinnedBuildings.forEachIndexed { i, b ->
+                    addView(buildingRow(b, selecting), spaced(top = if (i == 0) 12 else 8))
                 }
-                if (others.isNotEmpty()) {
-                    addView(
-                        sectionHeader(
-                            if (pinned.isEmpty()) R.string.home_maps else R.string.home_other_maps,
-                            others.size,
-                            // Selection is one tap away too, not only behind a long press.
-                            select = !selecting && pinned.isEmpty(),
-                        ),
-                        spaced(top = if (selecting) 8 else if (pinned.isEmpty()) 16 else 24),
-                    )
-                    others.forEachIndexed { i, map ->
-                        addView(mapRow(map, selecting), spaced(top = if (i == 0) 12 else 8))
-                    }
+                pinned.forEachIndexed { i, map ->
+                    val first = i == 0 && pinnedBuildings.isEmpty()
+                    addView(mapRow(map, selecting), spaced(top = if (first) 12 else 8))
                 }
+            }
+            if (othersCount > 0) {
+                addView(
+                    sectionHeader(
+                        if (pinnedCount == 0) R.string.home_maps else R.string.home_other_maps,
+                        othersCount,
+                        // Selection is one tap away too, not only behind a long press.
+                        select = !selecting && others.isNotEmpty() && pinned.isEmpty(),
+                    ),
+                    spaced(top = if (selecting) 8 else if (pinnedCount == 0) 16 else 24),
+                )
+                otherBuildings.forEachIndexed { i, b ->
+                    addView(buildingRow(b, selecting), spaced(top = if (i == 0) 12 else 8))
+                }
+                others.forEachIndexed { i, map ->
+                    val first = i == 0 && otherBuildings.isEmpty()
+                    addView(mapRow(map, selecting), spaced(top = if (first) 12 else 8))
+                }
+            }
+            if (saved.isNotEmpty()) {
                 if (!selecting) {
                     addView(
                         text(Ui.CAPTION, Ui.INK_SECONDARY).apply {
@@ -702,6 +724,162 @@ class HomeActivity : ComponentActivity() {
             transitionName = "map:${map.id}"
         }
     }
+
+    /**
+     * A building the app ships with (Engineering Hall): its floors, ready offline. Tap opens
+     * the floor the user last had, with the floor picker. It can be pinned or unpinned (swipe
+     * either way, or the ⋮ menu) but not selected, renamed or deleted.
+     */
+    private fun buildingRow(b: Building, selecting: Boolean): View {
+        // Get its floors ready while the user is on Home: opening it is then instant.
+        edu.wisc.maplens.building.FloorCache.warm(this, b, BuildingAssets.lastFloor(this, b))
+        val pinned = BuildingAssets.isPinned(this, b.id)
+        val floors = b.floorsByLevel.joinToString(", ") { ordinalShort(it.level) }
+        val detail = getString(R.string.home_building_detail, b.floors.size, floors)
+        val card = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(96)
+            setPadding(dp(12), dp(12), dp(4), dp(12))
+            background = pressable(rounded(Ui.SURFACE, stroke = CARD_EDGE))
+            isClickable = !selecting
+            isFocusable = !selecting
+            alpha = if (selecting) 0.5f else 1f
+            contentDescription = "${b.name}. $detail"
+            setOnClickListener {
+                if (!selecting) {
+                    startActivity(IndoorNavActivity.openBuilding(context, b.id, floor = null))
+                }
+            }
+        }
+        val thumb = FrameLayout(this).apply {
+            background = rounded(Ui.SURFACE_RAISED, radiusDp = 12)
+            clipToOutline = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            val image = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER
+                setImageDrawable(icon(R.drawable.ic_layers, Ui.INK_SECONDARY))
+            }
+            addView(image, FrameLayout.LayoutParams(MATCH, MATCH))
+            showBuildingThumbnail(b, image)
+        }
+        card.addView(thumb, LinearLayout.LayoutParams(dp(72), dp(72)))
+        card.addView(
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                addView(text(Ui.BODY, bold = true).apply { text = b.name })
+                addView(
+                    text(Ui.CAPTION, Ui.INK_SECONDARY).apply {
+                        text = detail
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                    spaced(top = 2),
+                )
+                addView(
+                    text(Ui.CAPTION, Ui.ACCENT, bold = true).apply {
+                        setText(R.string.home_building_badge)
+                        setCompoundDrawablesRelative(
+                            icon(R.drawable.ic_wifi_off, Ui.ACCENT, 14),
+                            null,
+                            null,
+                            null,
+                        )
+                        compoundDrawablePadding = dp(4)
+                    },
+                    spaced(top = 4),
+                )
+            },
+            LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(14) },
+        )
+        if (pinned && !selecting) {
+            card.addView(
+                ImageView(this).apply {
+                    setImageDrawable(icon(R.drawable.ic_push_pin, Ui.ACCENT, 18))
+                    scaleType = ImageView.ScaleType.CENTER
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },
+                LinearLayout.LayoutParams(dp(24), dp(48)),
+            )
+        }
+        if (!selecting) {
+            card.addView(
+                ImageButton(this).apply {
+                    setImageDrawable(icon(R.drawable.ic_more_vert, Ui.INK_SECONDARY))
+                    background = pressable(rounded(Color.TRANSPARENT, radiusDp = 24))
+                    contentDescription = getString(R.string.home_map_actions, b.name)
+                    setOnClickListener { anchor ->
+                        PopupMenu(this@HomeActivity, anchor).apply {
+                            menu.add(
+                                0,
+                                MENU_PIN,
+                                0,
+                                if (pinned) R.string.home_map_unpin else R.string.home_map_pin,
+                            )
+                            setOnMenuItemClickListener {
+                                BuildingAssets.setPinned(this@HomeActivity, b.id, !pinned)
+                                refresh()
+                                true
+                            }
+                        }.show()
+                    }
+                },
+                LinearLayout.LayoutParams(dp(48), dp(48)),
+            )
+        }
+        // A bundled building is never deleted: both swipes pin or unpin it.
+        val pinAction = SwipeAction(
+            R.drawable.ic_push_pin,
+            getString(if (pinned) R.string.home_swipe_unpin else R.string.home_swipe_pin),
+            Ui.ACCENT,
+            removes = false,
+        ) {
+            BuildingAssets.setPinned(this, b.id, !pinned)
+            refresh()
+        }
+        return SwipeRow(this, card, pinAction, pinAction).apply {
+            swipeEnabled = !selecting
+            transitionName = "building:${b.id}"
+        }
+    }
+
+    /** The default floor's plan as [b]'s thumbnail, decoded small off the UI thread. */
+    private fun showBuildingThumbnail(b: Building, view: ImageView) {
+        val key = "building:${b.id}"
+        thumbs[key]?.let {
+            view.scaleType = ImageView.ScaleType.CENTER_CROP
+            view.setImageBitmap(it)
+            return
+        }
+        view.tag = key
+        thumbLoader.execute {
+            val floor = b.floor(b.defaultFloor) ?: return@execute
+            val bitmap = runCatching {
+                BuildingAssets.loadImage(
+                    this,
+                    b,
+                    floor,
+                    BitmapFactory.Options().apply { inSampleSize = 8 },
+                )
+            }.getOrNull() ?: return@execute
+            runOnUiThread {
+                thumbs[key] = bitmap
+                if (view.tag == key) {
+                    view.scaleType = ImageView.ScaleType.CENTER_CROP
+                    view.setImageBitmap(bitmap)
+                }
+            }
+        }
+    }
+
+    /** 1st, 3rd, B: how a floor reads in a short list. */
+    private fun ordinalShort(level: Int): String =
+        if (level == 0) {
+            getString(R.string.floor_basement_short)
+        } else {
+            ordinalFloor(level)
+                .substringBefore(' ')
+        }
 
     /** The poster's thumbnail, or a check mark while the map is selected. Tapping selects. */
     private fun leading(map: SavedMap, picked: Boolean): View = FrameLayout(this).apply {
