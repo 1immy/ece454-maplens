@@ -1095,7 +1095,7 @@ class IndoorNavActivity : ComponentActivity() {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
         minimumWidth = dp(FLOOR_PICKER_DP)
-        background = rounded(Ui.SURFACE, radiusDp = 28)
+        background = rounded(Ui.SURFACE, radiusDp = 24)
         elevation = dpf(4f)
         visibility = View.GONE
         contentDescription = getString(R.string.in_floor_picker)
@@ -1113,7 +1113,10 @@ class IndoorNavActivity : ComponentActivity() {
                 gravity = Gravity.CENTER
                 contentDescription = description
                 background = pressable(
-                    rounded(if (selected) Ui.ACCENT else Color.TRANSPARENT, radiusDp = 24),
+                    touchInset(
+                        rounded(if (selected) Ui.ACCENT else Color.TRANSPARENT, radiusDp = 20),
+                        horizontal = true,
+                    ),
                 )
                 isSelected = selected
                 setOnClickListener { onTap() }
@@ -1141,12 +1144,7 @@ class IndoorNavActivity : ComponentActivity() {
                     selected = f.id == current.id,
                     description = ordinalFloor(f.level),
                 ) { switchFloor(f) },
-                LinearLayout.LayoutParams(dp(Ui.TOUCH_DP), dp(Ui.TOUCH_DP)).apply {
-                    topMargin = dp(1)
-                    bottomMargin = dp(1)
-                    leftMargin = dp(4)
-                    rightMargin = dp(4)
-                },
+                LinearLayout.LayoutParams(dp(Ui.TOUCH_DP), dp(Ui.TOUCH_DP)),
             )
         }
         picker.setPadding(0, 0, 0, dp(4))
@@ -4114,27 +4112,43 @@ class IndoorNavActivity : ComponentActivity() {
         setText(label)
         gravity = Gravity.CENTER_VERTICAL
         minHeight = dp(Ui.TOUCH_DP)
+        background = pressable(touchInset(rounded(Ui.SURFACE, radiusDp = 20)))
+        // After the background: an inset background replaces the view's padding.
         setPadding(dp(12), 0, dp(16), 0)
-        background = pressable(rounded(Ui.SURFACE, radiusDp = 20))
         elevation = dpf(3f)
         setCompoundDrawablesRelative(icon(iconId, Ui.INK_SECONDARY, 18), null, null, null)
         compoundDrawablePadding = dp(8)
         setOnClickListener { onTap() }
     }
 
+    /**
+     * [shape] drawn 4 dp inside its view on each side: a control looks 40 dp but takes taps
+     * across the full 48 dp Android asks for, so it keeps its compact look.
+     */
+    private fun touchInset(shape: android.graphics.drawable.Drawable, horizontal: Boolean = false) =
+        android.graphics.drawable.InsetDrawable(
+            shape,
+            if (horizontal) dp(TOUCH_INSET_DP) else 0,
+            dp(TOUCH_INSET_DP),
+            if (horizontal) dp(TOUCH_INSET_DP) else 0,
+            dp(TOUCH_INSET_DP),
+        )
+
     private fun modeToggle(label: Int, selected: Boolean, onTap: () -> Unit) =
         text(Ui.CAPTION, if (selected) Ui.ACCENT else Ui.INK_SECONDARY, bold = true).apply {
             setText(label)
             gravity = Gravity.CENTER
             minHeight = dp(Ui.TOUCH_DP)
-            setPadding(dp(16), 0, dp(16), 0)
             background = pressable(
-                if (selected) {
-                    rounded(Ui.ACCENT_SOFT, radiusDp = 20)
-                } else {
-                    rounded(Ui.SURFACE, radiusDp = 20, stroke = Ui.BORDER)
-                },
+                touchInset(
+                    if (selected) {
+                        rounded(Ui.ACCENT_SOFT, radiusDp = 20)
+                    } else {
+                        rounded(Ui.SURFACE, radiusDp = 20, stroke = Ui.BORDER)
+                    },
+                ),
             )
+            setPadding(dp(16), 0, dp(16), 0)
             isSelected = selected
             setOnClickListener { onTap() }
         }
@@ -4624,7 +4638,8 @@ class IndoorNavActivity : ComponentActivity() {
         /** Tap reach around an exit, elevator or AED, as a multiple of a door's. */
         private const val FEATURE_TAP_REACH = 2.5
         private const val FINGER_DP = 12f
-        private const val FLOOR_PICKER_DP = 56
+        private const val FLOOR_PICKER_DP = 48
+        private const val TOUCH_INSET_DP = 4
         private const val RESTROOM_PREFIX = "RESTROOM"
         private const val SLOW_UI_MS = 16.0
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
