@@ -93,6 +93,8 @@ import edu.wisc.maplens.nav.PlaceKind
 import edu.wisc.maplens.nav.PlaceMatch
 import edu.wisc.maplens.nav.PlaceSearch
 import edu.wisc.maplens.nav.PuckMotion
+import edu.wisc.maplens.nav.RESTROOM_MEN_LABEL
+import edu.wisc.maplens.nav.RESTROOM_WOMEN_LABEL
 import edu.wisc.maplens.nav.RoomFinder
 import edu.wisc.maplens.nav.SignDetection
 import edu.wisc.maplens.nav.SignReader
@@ -1949,11 +1951,17 @@ class IndoorNavActivity : ComponentActivity() {
             (choicePlaces + places).firstOrNull { it.position == chosen.value }
                 ?.let { return openPlace(it) }
         }
-        // A tap on a printed room number is that room, even beside a stair or restroom sign.
-        roomFinder?.labels?.filter { it.contains(tap, LABEL_TAP_SLACK_PX) }
-            ?.minByOrNull { it.center.distanceTo(tap) }
-            ?.let { box -> places.firstOrNull { it.label == box.label } }
-            ?.let { return openPlace(it, moveCamera = false, tap = tap) }
+        // Like a phone keyboard: every printed key (a room number, a restroom figure) gets a
+        // finger-sized hit area larger than its print, and the nearest key the tap falls in
+        // wins. Tapping printed text never picks a neighbour or a room across the hall.
+        val finger = map.mapDistance(dpf(FINGER_DP))
+        val key = roomFinder?.labels
+            ?.map { it to keyDistance(it, tap) }
+            ?.filter { (_, d) -> d <= finger }
+            ?.minByOrNull { (_, d) -> d }?.first
+        if (key != null) {
+            placeForKey(key)?.let { return openPlace(it, moveCamera = false, tap = tap) }
+        }
         // Exits, elevators and AEDs are places too: a tap on or beside one opens it, like a
         // room. Their sign is printed beside the corridor point, so the reach is wider.
         val feature = places.filter { it.kind != PlaceKind.ROOM }
@@ -1963,12 +1971,38 @@ class IndoorNavActivity : ComponentActivity() {
         if (feature != null) return openPlace(feature, moveCamera = false)
         val finder = roomFinder ?: return
         val hit = finder.roomAt(tap, map.mapDistance(dpf(TAP_DOOR_DP)))
-        val target = hit?.let { h -> places.firstOrNull { it.label == h.label } }
+        val target = hit?.let { h ->
+            finder.labels.firstOrNull { it.label == h.label && it.contains(tap, 0.0) }
+                ?.let(::placeForKey)
+                ?: places.firstOrNull { it.label == h.label }
+                ?: restroomNear(h.label, tap)
+        }
         when {
             target != null -> openPlace(target, moveCamera = false, tap = tap)
-            hit != null -> openUnmapped(hit.label)
+            hit != null && !hit.label.startsWith(RESTROOM_PREFIX) -> openUnmapped(hit.label)
             screen == Screen.PLACE -> clearPlace(moveCamera = false)
         }
+    }
+
+    /** How far [tap] is from printed key [box]: 0 inside it, else to its nearest edge. */
+    private fun keyDistance(box: LabelBox, tap: PixelPoint): Double {
+        val dx = maxOf(box.left - tap.x, 0.0, tap.x - box.right)
+        val dy = maxOf(box.top - tap.y, 0.0, tap.y - box.bottom)
+        return kotlin.math.hypot(dx, dy)
+    }
+
+    /** The place a printed key names: its room, or the restroom its figure marks. */
+    private fun placeForKey(box: LabelBox): Place? =
+        places.firstOrNull { it.label == box.label } ?: restroomNear(box.label, box.center)
+
+    /** The restroom of the kind [label] names ("RESTROOM-MEN") whose door is nearest [at]. */
+    private fun restroomNear(label: String, at: PixelPoint): Place? {
+        val kind = when (label) {
+            RESTROOM_MEN_LABEL -> PlaceKind.RESTROOM_MEN
+            RESTROOM_WOMEN_LABEL -> PlaceKind.RESTROOM_WOMEN
+            else -> return null
+        }
+        return places.filter { it.kind == kind }.minByOrNull { it.position.distanceTo(at) }
     }
 
     /**
@@ -4561,7 +4595,8 @@ class IndoorNavActivity : ComponentActivity() {
 
         /** Tap reach around an exit, elevator or AED, as a multiple of a door's. */
         private const val FEATURE_TAP_REACH = 2.5
-        private const val LABEL_TAP_SLACK_PX = 4.0
+        private const val FINGER_DP = 12f
+        private const val RESTROOM_PREFIX = "RESTROOM"
         private const val SLOW_UI_MS = 16.0
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
         private const val STEP_PERMISSION = 8
