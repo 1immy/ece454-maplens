@@ -119,7 +119,7 @@ fun FloorGraph.walkingDistances(from: String, all: List<Place>): Map<String, Dou
  * corridor in front of it, so a person facing the room is told to turn a quarter, not to
  * turn around and walk out of the doorway first. A door on the corridor itself is kept.
  */
-fun FloorGraph.corridorAtDoor(door: String): String {
+fun FloorGraph.corridorAtDoor(door: String, maxPx: Double = MAX_WALKWAY_PX): String {
     val adjacency = adjacency()
     if (adjacency[door].orEmpty().size != 1) return door
     var prev = door
@@ -131,14 +131,17 @@ fun FloorGraph.corridorAtDoor(door: String): String {
         val (edge, next) = ways.singleOrNull() ?: return door
         walked += edge.lengthPx
         // Longer than a doorway walkway: the door is at a corridor's end, keep it.
-        if (walked > MAX_WALKWAY_PX) return door
+        if (walked > maxPx) return door
         prev = at
         at = next
     }
 }
 
 /** Longest doorway walkway stepped back along (door gap to corridor centre line). */
-private const val MAX_WALKWAY_PX = 80.0
+const val MAX_WALKWAY_PX = 80.0
+
+/** Longest stairwell or lift link stepped back along (landing to corridor). */
+const val MAX_SHAFT_LINK_PX = 140.0
 
 /** The labelled room nearest to [point] in a straight line, to describe where a feature is. */
 fun FloorGraph.nearestRoomLabel(point: PixelPoint): String? {

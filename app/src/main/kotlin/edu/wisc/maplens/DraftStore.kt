@@ -58,10 +58,23 @@ internal class DraftStore(private val folder: File) {
         return saved.also { folder.deleteRecursively() }
     }
 
+    /**
+     * Writes a temporary file, then moves it over this one in one step. A plain rename can't
+     * replace an existing file on every platform (Windows refuses), so the move says so.
+     */
     private fun File.writeAtomically(text: String) {
         val temporary = File(parentFile, "$name.tmp")
         temporary.writeText(text)
-        check(temporary.renameTo(this)) { "could not write $this" }
+        try {
+            java.nio.file.Files.move(
+                temporary.toPath(),
+                toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (failure: java.io.IOException) {
+            throw IllegalStateException("could not write $this", failure)
+        }
     }
 
     companion object {

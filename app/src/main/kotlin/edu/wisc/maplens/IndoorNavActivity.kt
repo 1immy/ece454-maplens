@@ -83,6 +83,8 @@ import edu.wisc.maplens.nav.DemoScenario
 import edu.wisc.maplens.nav.DemoWalker
 import edu.wisc.maplens.nav.IndoorMapView
 import edu.wisc.maplens.nav.LabelBox
+import edu.wisc.maplens.nav.MAX_SHAFT_LINK_PX
+import edu.wisc.maplens.nav.MAX_WALKWAY_PX
 import edu.wisc.maplens.nav.ManeuverView
 import edu.wisc.maplens.nav.MapRooms
 import edu.wisc.maplens.nav.NavMath
@@ -1012,12 +1014,22 @@ class IndoorNavActivity : ComponentActivity() {
         map.showAll()
     }
 
-    /** The door of [p] nearest where its number is printed: where someone there stands. */
+    /**
+     * Where someone at [p] stands to start a walk: the corridor in front of it. For a room, its
+     * door nearest where its number is printed; for stairs, an elevator or a restroom, its node.
+     * Either way stepped back along its short link to the corridor ([corridorAtDoor]), so the
+     * first instruction is a turn in the corridor, not "walk out of the stairwell".
+     */
     private fun originNode(p: Place): String {
         val g = baseGraph ?: return p.nodeIds.first()
-        val printed = p.label?.let { labelBoxes[it]?.center } ?: return p.nodeIds.first()
-        val door = p.nodeIds.minBy { g.nodes.getValue(it).position.distanceTo(printed) }
-        return if (p.kind == PlaceKind.ROOM) g.corridorAtDoor(door) else door
+        val printed = p.label?.let { labelBoxes[it]?.center }
+        val node = if (printed == null) {
+            p.nodeIds.first()
+        } else {
+            p.nodeIds.minBy { g.nodes.getValue(it).position.distanceTo(printed) }
+        }
+        val shaft = p.kind == PlaceKind.STAIRS || p.kind == PlaceKind.ELEVATOR
+        return g.corridorAtDoor(node, if (shaft) MAX_SHAFT_LINK_PX else MAX_WALKWAY_PX)
     }
 
     // ---- Building floors ----
