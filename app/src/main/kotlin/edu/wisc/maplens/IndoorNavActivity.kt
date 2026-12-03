@@ -903,11 +903,15 @@ class IndoorNavActivity : ComponentActivity() {
         }
         val gotoFloor = intent.getStringExtra(EXTRA_GOTO_FLOOR)?.let(b::floor) ?: return
         val key = intent.getStringExtra(EXTRA_GOTO) ?: return
-        if (origin == null) return
         if (gotoFloor.id == f.id) {
-            places.firstOrNull { it.key == key }?.let(::openPlace)
+            // A place on this floor: pinned here, with the walk from wherever the user is.
+            if (origin == null && awayAt == null) return
+            val p = places.firstOrNull { it.key == key } ?: return
+            openPlace(p)
+            map.focus(p.label?.let { labelBoxes[it]?.center } ?: p.position)
             return
         }
+        if (origin == null) return
         openOtherFloor(gotoFloor, key)
         val leg = place ?: return
         if (transfer == null) return
@@ -1331,14 +1335,12 @@ class IndoorNavActivity : ComponentActivity() {
     }
 
     /**
-     * A place picked on floor [f] (another floor than this one): routed from where the user
-     * is. Here when they are on this floor; when they are on a third floor, that floor opens
-     * and routes it, since walks always start on the floor the user stands on.
+     * A place picked on floor [f] (another floor than this one), from search: [f] opens with
+     * the place pinned where it is, and its card gives the walk from where the user is
+     * ([openFromAway]). Directions and Start then open the user's floor for the first leg.
      */
     private fun pickOnFloor(f: BuildingFloor, key: String) {
-        val away = awayAt
-        if (away == null) return openOtherFloor(f, key)
-        goToFloor(away.first, fromNode = null, to = null, goto = f.id to key)
+        goToFloor(f.id, fromNode = null, to = null, goto = f.id to key)
     }
 
     /**
