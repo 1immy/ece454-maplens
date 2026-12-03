@@ -1121,8 +1121,9 @@ class IndoorNavActivity : ComponentActivity() {
                 isSelected = selected
                 setOnClickListener { onTap() }
             }
-        // Every floor at once, top floor first as in a lift, the one on screen filled: no
-        // hidden menu to open, and the current floor reads at a glance.
+        // Closed, only the floor on screen shows (filled, with a chevron): the map stays clear.
+        // Tapping it opens every floor, top floor first as in a lift; picking one, tapping the
+        // open floor again or tapping the map closes it.
         picker.addView(
             text(Ui.CAPTION, Ui.INK_SECONDARY, bold = true).apply {
                 text = getString(R.string.in_floor_picker)
@@ -1137,17 +1138,55 @@ class IndoorNavActivity : ComponentActivity() {
                 marginEnd = dp(6)
             },
         )
-        for (f in b.floorsByLevel.asReversed()) {
+        val shown = if (floorsOpen) b.floorsByLevel.asReversed() else listOf(current)
+        for (f in shown) {
+            val here = f.id == current.id
             picker.addView(
                 cell(
                     floorShort(f),
-                    selected = f.id == current.id,
-                    description = ordinalFloor(f.level),
-                ) { switchFloor(f) },
+                    selected = here,
+                    description = if (here && !floorsOpen) {
+                        getString(R.string.in_floor_picker_current, ordinalFloor(f.level))
+                    } else {
+                        ordinalFloor(f.level)
+                    },
+                ) {
+                    if (here) {
+                        setFloorsOpen(!floorsOpen)
+                    } else {
+                        setFloorsOpen(false)
+                        switchFloor(f)
+                    }
+                },
                 LinearLayout.LayoutParams(dp(Ui.TOUCH_DP), dp(Ui.TOUCH_DP)),
             )
         }
-        picker.setPadding(0, 0, 0, dp(4))
+        // The chevron says the list opens (down) or closes (up); tapping it does the same.
+        picker.addView(
+            ImageView(this).apply {
+                setImageDrawable(icon(R.drawable.ic_expand, Ui.INK_SECONDARY, 20))
+                rotation = if (floorsOpen) 180f else 0f
+                scaleType = ImageView.ScaleType.CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                setOnClickListener { setFloorsOpen(!floorsOpen) }
+            },
+            LinearLayout.LayoutParams(dp(Ui.TOUCH_DP), dp(28)),
+        )
+        picker.setPadding(0, 0, 0, dp(2))
+    }
+
+    /** Whether the floor picker lists every floor, or only the one on screen. */
+    private var floorsOpen = false
+
+    private fun setFloorsOpen(open: Boolean) {
+        if (open == floorsOpen) return
+        floorsOpen = open
+        val picker = floorPicker ?: return
+        android.transition.TransitionManager.beginDelayedTransition(
+            picker.parent as? android.view.ViewGroup ?: picker,
+            android.transition.AutoTransition().setDuration(180),
+        )
+        renderFloorPicker()
     }
 
     /** "3", "B": a floor in the picker. */
@@ -1950,6 +1989,7 @@ class IndoorNavActivity : ComponentActivity() {
     private var pickingStart = false
 
     private fun pickRoomAt(tap: PixelPoint) {
+        if (floorsOpen) return setFloorsOpen(false)
         if (pickingStart) {
             val finder = roomFinder
             val hit = finder?.roomAt(tap, map.mapDistance(dpf(TAP_DOOR_DP)))
