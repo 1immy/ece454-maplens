@@ -1566,6 +1566,19 @@ class IndoorNavActivity : ComponentActivity() {
             }
         }
         val choice = viaChoice { openOtherFloor(f, key) }
+        // The user may be standing at this room already: say so, and that floor opens with
+        // the walk starting there (as "I'm here" does for a room on this floor).
+        val imHere = styledButton(
+            ButtonStyle.TONAL,
+            getString(R.string.in_im_here),
+            R.drawable.ic_my_location,
+        ).apply {
+            contentDescription = getString(R.string.in_im_here_description, name)
+            setOnClickListener {
+                BuildingAssets.setHere(this@IndoorNavActivity, b, f, key)
+                goToFloor(f.id, fromNode = null, to = null)
+            }
+        }
         setSheet(
             text(Ui.TITLE, bold = true).apply {
                 text = name
@@ -1583,7 +1596,8 @@ class IndoorNavActivity : ComponentActivity() {
                     start,
                     LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(12) }
                 )
-            }.withMargins(top = 16, bottom = 4),
+            }.withMargins(top = 16),
+            imHere.withMargins(top = 8, bottom = 4),
         )
     }
 
