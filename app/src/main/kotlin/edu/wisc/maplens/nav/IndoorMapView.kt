@@ -21,8 +21,11 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
+import edu.wisc.maplens.R
 import edu.wisc.maplens.Ui
 import edu.wisc.maplens.model.PixelPoint
 import kotlin.math.PI
@@ -376,6 +379,64 @@ internal class IndoorMapView(context: Context) : View(context) {
     init {
         tiltCamera.setLocation(0f, 0f, -18f)
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        isFocusable = true
+    }
+
+    // ---- Accessibility ----
+
+    /**
+     * What TalkBack reads for the map: set by the screen (the floor, what is pinned, how to
+     * pick a room without seeing the map). The picture itself can't be explored by touch.
+     */
+    var spokenSummary: CharSequence? = null
+        set(value) {
+            field = value
+            contentDescription = value
+        }
+
+    /** Labels for the map's accessibility actions, from the screen's strings. */
+    var zoomInLabel: CharSequence = "Zoom in"
+    var zoomOutLabel: CharSequence = "Zoom out"
+    var showAllLabel: CharSequence = "Show the whole floor"
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = "android.widget.Image"
+        info.addAction(
+            AccessibilityAction(
+                ACTION_ZOOM_IN,
+                zoomInLabel
+            ),
+        )
+        info.addAction(
+            AccessibilityAction(
+                ACTION_ZOOM_OUT,
+                zoomOutLabel
+            ),
+        )
+        info.addAction(
+            AccessibilityAction(
+                ACTION_SHOW_ALL,
+                showAllLabel
+            ),
+        )
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean {
+        when (action) {
+            ACTION_ZOOM_IN -> zoomBy(2.0)
+            ACTION_ZOOM_OUT -> zoomBy(0.5)
+            ACTION_SHOW_ALL -> showAll()
+            else -> return super.performAccessibilityAction(action, arguments)
+        }
+        return true
+    }
+
+    /** Zooms about the middle of the view, as the accessibility zoom actions do. */
+    private fun zoomBy(factor: Double) {
+        if (bitmap == null) return
+        follow = Follow.NONE
+        moveTo(cx, cy, zoom * factor, upRad, tilt, animate = true)
     }
 
     // ---- Public camera API ----
@@ -1151,6 +1212,10 @@ internal class IndoorMapView(context: Context) : View(context) {
     }
 
     companion object {
+        private val ACTION_ZOOM_IN = R.id.a11y_map_zoom_in
+        private val ACTION_ZOOM_OUT = R.id.a11y_map_zoom_out
+        private val ACTION_SHOW_ALL = R.id.a11y_map_show_all
+
         /** Map bearing of "up" on the poster (image y grows downward). */
         const val MAP_UP = -PI / 2
 

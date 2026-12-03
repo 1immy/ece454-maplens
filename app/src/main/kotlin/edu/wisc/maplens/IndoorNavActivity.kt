@@ -406,6 +406,9 @@ class IndoorNavActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = !Ui.dark
         }
         setContentView(buildLayout())
+        map.zoomInLabel = getString(R.string.in_map_zoom_in)
+        map.zoomOutLabel = getString(R.string.in_map_zoom_out)
+        map.showAllLabel = getString(R.string.in_map_show_all)
         if (!developer) {
             modeChip.visibility = View.GONE
             // Live from the start, so its sensors settle while the user picks a room.
@@ -453,6 +456,7 @@ class IndoorNavActivity : ComponentActivity() {
                     if (map.bitmap !== image) map.bitmap = image
                     map.setPuck(g.nodes.getValue(g.startNodeId).position)
                     renderBrowseSheet()
+                    updateMapSummary()
                     if (building != null) {
                         // A walk carried over from another floor, or the user's place there,
                         // needs the other floors' graphs: wait for them (a moment, cached).
@@ -688,6 +692,21 @@ class IndoorNavActivity : ComponentActivity() {
             map.onMapTap = null
         }
         modeChip.text = getString(modeChipText(liveMode))
+        updateMapSummary()
+    }
+
+    /**
+     * What TalkBack reads on the map: which floor, what is pinned, and that rooms are found
+     * with the search bar (the poster picture can't be explored by touch).
+     */
+    private fun updateMapSummary() {
+        val where = mapName ?: getString(R.string.in_building)
+        val pinned = place?.let { placeTitle(it) }
+        map.spokenSummary = if (pinned != null) {
+            getString(R.string.in_map_summary_pinned, where, pinned)
+        } else {
+            getString(R.string.in_map_summary, where)
+        }
     }
 
     private fun setBannerVisible(visible: Boolean) {
@@ -1075,7 +1094,8 @@ class IndoorNavActivity : ComponentActivity() {
     private fun buildFloorPicker(b: Building): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
-        background = rounded(Ui.SURFACE, radiusDp = 24)
+        minimumWidth = dp(FLOOR_PICKER_DP)
+        background = rounded(Ui.SURFACE, radiusDp = 28)
         elevation = dpf(4f)
         visibility = View.GONE
         contentDescription = getString(R.string.in_floor_picker)
@@ -1093,7 +1113,7 @@ class IndoorNavActivity : ComponentActivity() {
                 gravity = Gravity.CENTER
                 contentDescription = description
                 background = pressable(
-                    rounded(if (selected) Ui.ACCENT else Color.TRANSPARENT, radiusDp = 20),
+                    rounded(if (selected) Ui.ACCENT else Color.TRANSPARENT, radiusDp = 24),
                 )
                 isSelected = selected
                 setOnClickListener { onTap() }
@@ -1104,9 +1124,15 @@ class IndoorNavActivity : ComponentActivity() {
             text(Ui.CAPTION, Ui.INK_SECONDARY, bold = true).apply {
                 text = getString(R.string.in_floor_picker)
                 gravity = Gravity.CENTER
+                // One line at any font size: the column widens rather than breaking the word.
+                maxLines = 1
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             },
-            LinearLayout.LayoutParams(dp(48), WRAP).apply { topMargin = dp(6) },
+            LinearLayout.LayoutParams(WRAP, WRAP).apply {
+                topMargin = dp(6)
+                marginStart = dp(6)
+                marginEnd = dp(6)
+            },
         )
         for (f in b.floorsByLevel.asReversed()) {
             picker.addView(
@@ -1115,9 +1141,9 @@ class IndoorNavActivity : ComponentActivity() {
                     selected = f.id == current.id,
                     description = ordinalFloor(f.level),
                 ) { switchFloor(f) },
-                LinearLayout.LayoutParams(dp(40), dp(40)).apply {
-                    topMargin = dp(2)
-                    bottomMargin = dp(2)
+                LinearLayout.LayoutParams(dp(Ui.TOUCH_DP), dp(Ui.TOUCH_DP)).apply {
+                    topMargin = dp(1)
+                    bottomMargin = dp(1)
                     leftMargin = dp(4)
                     rightMargin = dp(4)
                 },
@@ -3823,7 +3849,9 @@ class IndoorNavActivity : ComponentActivity() {
                 floorPicker = picker
                 addView(
                     picker,
-                    LinearLayout.LayoutParams(dp(48), WRAP).apply { bottomMargin = dp(12) },
+                    LinearLayout.LayoutParams(WRAP, WRAP).apply {
+                        bottomMargin = dp(12)
+                    },
                 )
             }
             addView(layers, LinearLayout.LayoutParams(dp(48), dp(48)))
@@ -4085,7 +4113,7 @@ class IndoorNavActivity : ComponentActivity() {
     ).apply {
         setText(label)
         gravity = Gravity.CENTER_VERTICAL
-        minHeight = dp(40)
+        minHeight = dp(Ui.TOUCH_DP)
         setPadding(dp(12), 0, dp(16), 0)
         background = pressable(rounded(Ui.SURFACE, radiusDp = 20))
         elevation = dpf(3f)
@@ -4098,7 +4126,7 @@ class IndoorNavActivity : ComponentActivity() {
         text(Ui.CAPTION, if (selected) Ui.ACCENT else Ui.INK_SECONDARY, bold = true).apply {
             setText(label)
             gravity = Gravity.CENTER
-            minHeight = dp(40)
+            minHeight = dp(Ui.TOUCH_DP)
             setPadding(dp(16), 0, dp(16), 0)
             background = pressable(
                 if (selected) {
@@ -4596,6 +4624,7 @@ class IndoorNavActivity : ComponentActivity() {
         /** Tap reach around an exit, elevator or AED, as a multiple of a door's. */
         private const val FEATURE_TAP_REACH = 2.5
         private const val FINGER_DP = 12f
+        private const val FLOOR_PICKER_DP = 56
         private const val RESTROOM_PREFIX = "RESTROOM"
         private const val SLOW_UI_MS = 16.0
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT

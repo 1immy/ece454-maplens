@@ -31,6 +31,11 @@
   <string name="in_elevator">Elevator</string>
   <string name="in_aed">AED</string>
   <string name="in_restroom">Restroom</string>
+  <string name="in_map_summary">Map of %1$s. Use the search bar above to find a room, exit, elevator or restroom.</string>
+  <string name="in_map_summary_pinned">Map of %1$s, %2$s pinned. Directions are in the panel below.</string>
+  <string name="in_map_zoom_in">Zoom in</string>
+  <string name="in_map_zoom_out">Zoom out</string>
+  <string name="in_map_show_all">Show the whole floor</string>
   <string name="in_restroom_men">Men\'s restroom</string>
   <string name="in_restroom_women">Women\'s restroom</string>
   <string name="in_restroom_men_short">Men</string>
