@@ -22,7 +22,8 @@ fun Router.rerouteTo(
 ): Reroute? {
     val on = graph.nearestEdge(pose.position) ?: return null
     val penalty = params.px(params.uTurnPenaltyMeters, pose.stepLengthPx)
-    val label = place.label
+    // A number printed on several rooms routes to this room's own doors ([Place.shared]).
+    val label = place.label?.takeUnless { place.shared }
     return if (label != null) {
         rerouteToLabel(graph, on.edgeId, on.offsetPx, pose.headingRad, label, penalty)
     } else {

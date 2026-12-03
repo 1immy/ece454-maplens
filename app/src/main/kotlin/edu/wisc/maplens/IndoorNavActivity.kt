@@ -104,6 +104,7 @@ import edu.wisc.maplens.nav.Trail
 import edu.wisc.maplens.nav.TurnDial
 import edu.wisc.maplens.nav.corridorAtDoor
 import edu.wisc.maplens.nav.nearestRoomLabel
+import edu.wisc.maplens.nav.neighbourOf
 import edu.wisc.maplens.nav.places
 import edu.wisc.maplens.nav.rerouteTo
 import edu.wisc.maplens.nav.smoothedCorridors
@@ -496,8 +497,14 @@ class IndoorNavActivity : ComponentActivity() {
                 val others = b.floors.filter { it.id != f.id }.associate {
                     it.id to FloorCache.graph(this, b, it)
                 }
+                // Their printed numbers too: a number printed on two rooms lists both.
+                val otherPlaces = b.floors.filter { it.id != f.id }.associate {
+                    val g = others.getValue(it.id)
+                    g to g.places(BuildingAssets.loadLabels(this, b, it))
+                }
                 runOnUiThread {
                     if (gen != loadGen) return@runOnUiThread
+                    placesCache.putAll(otherPlaces)
                     otherFloors = others
                     othersReady = true
                     if (screen == Screen.BROWSE) renderBrowseSheet()
@@ -529,11 +536,13 @@ class IndoorNavActivity : ComponentActivity() {
             // Routes, turn cues and tracking follow each corridor's straight line, not its trace.
             loaded.smoothedCorridors() to image
         }
-        val all = g.places()
+        val all = g.places(printed)
         val distances = ready?.distances ?: distancesFrom(g, all).also { ready?.distances = it }
-        val doors = all.filter { it.kind == PlaceKind.ROOM }.associate { room ->
-            room.label!! to room.nodeIds.map { g.nodes.getValue(it).position }
-        }
+        // Every door of a number, of each room it is printed on.
+        val doors = all.filter { it.kind == PlaceKind.ROOM }.groupBy { it.label!! }
+            .mapValues { (_, rooms) ->
+                rooms.flatMap { r -> r.nodeIds.map { g.nodes.getValue(it).position } }
+            }
         val corridors = g.edges.flatMap { g.edgePoints(it).zipWithNext() }
         val walls = ready?.walls ?: MapRooms.walls(image)
         // A bundled floor ships every room's printed box: it never needs a fresh read.
@@ -547,6 +556,7 @@ class IndoorNavActivity : ComponentActivity() {
         )
         runOnUiThread {
             if (gen != loadGen) return@runOnUiThread
+            placesCache[g] = all
             places = all
             walkPx = distances
             // Distances from wherever the walk starts now ([walkPx]), so "nearest exit" and
@@ -577,7 +587,7 @@ class IndoorNavActivity : ComponentActivity() {
                 finder.labels = boxes
                 labelBoxes = boxes.associateBy { it.label }
                 // A room picked before the numbers were read: move its pin onto its number.
-                val picked = place?.label?.let { labelBoxes[it] }
+                val picked = place?.let(::boxOf)
                 if (screen == Screen.PLACE && picked != null) map.pin = picked.center
             }
         }
@@ -908,7 +918,7 @@ class IndoorNavActivity : ComponentActivity() {
             if (origin == null && awayAt == null) return
             val p = places.firstOrNull { it.key == key } ?: return
             openPlace(p)
-            map.focus(p.label?.let { labelBoxes[it]?.center } ?: p.position)
+            map.focus(boxOf(p)?.center ?: p.position)
             return
         }
         if (origin == null) return
@@ -1047,7 +1057,7 @@ class IndoorNavActivity : ComponentActivity() {
      */
     private fun originNode(p: Place): String {
         val g = baseGraph ?: return p.nodeIds.first()
-        val printed = p.label?.let { labelBoxes[it]?.center }
+        val printed = boxOf(p)?.center
         val node = if (printed == null) {
             p.nodeIds.first()
         } else {
@@ -1284,22 +1294,27 @@ class IndoorNavActivity : ComponentActivity() {
     }
 
     /** Rooms on the building's other floors that match [query]; none for a blank query. */
-    private fun otherFloorRooms(query: String): List<Pair<BuildingFloor, String>> {
+    private fun otherFloorRooms(query: String): List<Pair<BuildingFloor, Place>> {
         val b = building ?: return emptyList()
         val q = PlaceSearch.normalizeQuery(query)
         if (q.isEmpty() || q.none(Char::isDigit)) return emptyList()
         return otherFloors.flatMap { (id, g) ->
             val f = b.floor(id) ?: return@flatMap emptyList()
-            placesOf(g).mapNotNull { it.label }.filter { q in it }.map { f to it }
-        }.sortedWith(compareBy({ !it.second.startsWith(q) }, { it.second })).take(OTHER_FLOOR_HITS)
+            placesOf(g).filter { it.label?.contains(q) == true }.map { f to it }
+        }.sortedWith(
+            compareBy({ !it.second.label!!.startsWith(q) }, { it.second.label }, { it.second.key }),
+        ).take(OTHER_FLOOR_HITS)
     }
 
-    private fun addOtherFloorRows(rooms: List<Pair<BuildingFloor, String>>) {
+    private fun addOtherFloorRows(rooms: List<Pair<BuildingFloor, Place>>) {
         if (rooms.isEmpty()) return
         results.addView(sectionLabel(R.string.in_other_floors))
-        for ((f, label) in rooms) {
-            val title = getString(R.string.in_room_title, label)
-            val detail = ordinalFloor(f.level)
+        for ((f, p) in rooms) {
+            val title = getString(R.string.in_room_title, p.label)
+            // A number printed on two rooms there: which one, by the room beside it.
+            val beside = otherFloors[f.id]?.let(::placesOf)?.neighbourOf(p)?.takeIf { p.shared }
+            val detail = beside?.let { getString(R.string.in_near_room, ordinalFloor(f.level), it) }
+                ?: ordinalFloor(f.level)
             results.addView(
                 LinearLayout(this).apply {
                     gravity = Gravity.CENTER_VERTICAL
@@ -1310,7 +1325,7 @@ class IndoorNavActivity : ComponentActivity() {
                     contentDescription = "$title, $detail"
                     setOnClickListener {
                         show(Screen.BROWSE)
-                        pickOnFloor(f, "room:$label")
+                        pickOnFloor(f, p.key)
                     }
                     addView(iconBubble(R.drawable.ic_layers, Ui.INK_SECONDARY, Ui.SURFACE_RAISED))
                     addView(
@@ -1363,11 +1378,11 @@ class IndoorNavActivity : ComponentActivity() {
         map.choicePins = emptyList()
         map.route = emptyList()
         clearRoomTint()
-        val at = p.label?.let { labelBoxes[it]?.center } ?: p.position
+        val at = boxOf(p)?.center ?: p.position
         map.pin = at
         map.pinLabel = p.label ?: placeTitle(p)
         show(Screen.PLACE)
-        val target = p.label?.let { Target.Room(it) } ?: Target.Node(p.nodeIds.first())
+        val target = targetOf(p)
         val g = graph ?: return
         val change = FloorPlanner(b, router).plan(
             awayFloorId,
@@ -1508,7 +1523,7 @@ class IndoorNavActivity : ComponentActivity() {
         val there = otherFloors[f.id] ?: return
         val dest = placesOf(there).firstOrNull { it.key == key } ?: return
         stopNavigation(toBrowse = false)
-        val target = dest.label?.let { Target.Room(it) } ?: Target.Node(dest.nodeIds.first())
+        val target = targetOf(dest)
         val change = FloorPlanner(b, router).plan(
             here.id,
             g,
@@ -1925,7 +1940,7 @@ class IndoorNavActivity : ComponentActivity() {
         transferTo = null
         place = p
         map.choicePins = emptyList()
-        val box = p.label?.let { labelBoxes[it] }
+        val box = boxOf(p)
         val at = box?.center ?: tap ?: p.position
         map.route = emptyList()
         clearRoomTint()
@@ -2010,7 +2025,7 @@ class IndoorNavActivity : ComponentActivity() {
             val finder = roomFinder
             val hit = finder?.roomAt(tap, map.mapDistance(dpf(TAP_DOOR_DP)))
             val reach = map.mapDistance(dpf(TAP_DOOR_DP)) * FEATURE_TAP_REACH
-            val target = hit?.let { h -> places.firstOrNull { it.label == h.label } }
+            val target = hit?.let { h -> roomNear(h.label, tap) }
                 ?: places.filter { it.kind != PlaceKind.ROOM }
                     .minByOrNull { it.position.distanceTo(tap) }
                     ?.takeIf { it.position.distanceTo(tap) <= reach }
@@ -2054,7 +2069,7 @@ class IndoorNavActivity : ComponentActivity() {
         val target = hit?.let { h ->
             finder.labels.firstOrNull { it.label == h.label && it.contains(tap, 0.0) }
                 ?.let(::placeForKey)
-                ?: places.firstOrNull { it.label == h.label }
+                ?: roomNear(h.label, tap)
                 ?: restroomNear(h.label, tap)
         }
         when {
@@ -2073,7 +2088,31 @@ class IndoorNavActivity : ComponentActivity() {
 
     /** The place a printed key names: its room, or the restroom its figure marks. */
     private fun placeForKey(box: LabelBox): Place? =
-        places.firstOrNull { it.label == box.label } ?: restroomNear(box.label, box.center)
+        roomNear(box.label, box.center) ?: restroomNear(box.label, box.center)
+
+    /**
+     * Room [label] printed nearest [at]: the room itself, or, for a number printed on several
+     * rooms, the one whose number is there.
+     */
+    private fun roomNear(label: String, at: PixelPoint): Place? =
+        places.filter { it.kind == PlaceKind.ROOM && it.label == label }
+            .minByOrNull { (it.printed?.center ?: it.position).distanceTo(at) }
+
+    /** Where [p]'s number is printed, once the map's numbers are known. */
+    private fun boxOf(p: Place): LabelBox? = p.printed ?: p.label?.let { labelBoxes[it] }
+
+    /**
+     * Where a walk across floors goes on [p]'s floor: a room by its number (nearest door), but
+     * a number printed on several rooms goes to this room's own door.
+     */
+    private fun targetOf(p: Place): Target {
+        val label = p.label
+        return if (label != null && !p.shared) {
+            Target.Room(label)
+        } else {
+            Target.Node(p.nodeIds.first())
+        }
+    }
 
     /** The restroom of the kind [label] names ("RESTROOM-MEN") whose door is nearest [at]. */
     private fun restroomNear(label: String, at: PixelPoint): Place? {
@@ -2128,10 +2167,12 @@ class IndoorNavActivity : ComponentActivity() {
             showSnack(getString(R.string.no_route, placeTitle(p)))
             return false
         }
-        val ok = if (p.label != null) {
+        val ok = if (p.label != null && !p.shared) {
             next.onCalibratedToRoom(stepK, p.label)
         } else {
-            next.onCalibrated(stepK, p.nodeIds.first())
+            // A feature, or a room whose number is printed on others too: its own nearest door.
+            val door = p.nodeIds.minBy { router.route(g, g.startNodeId, it)?.lengthPx ?: 1e18 }
+            next.onCalibrated(stepK, door)
         }
         if (!ok) {
             showSnack(getString(R.string.no_route, placeTitle(p)))
@@ -2425,7 +2466,7 @@ class IndoorNavActivity : ComponentActivity() {
         } else {
             g.facingOptions(
                 g.startNodeId,
-                here.label?.let { labelBoxes[it]?.center } ?: here.position,
+                boxOf(here)?.center ?: here.position,
                 placeTitle(here).replaceFirstChar { it.lowercase() },
             )
         }
@@ -4327,8 +4368,12 @@ class IndoorNavActivity : ComponentActivity() {
         PlaceKind.RESTROOM_ACCESSIBLE -> getString(R.string.in_restroom_accessible)
     }
 
-    private fun placeKind(p: Place): String {
+    private fun placeKind(p: Place, all: List<Place> = places): String {
         if (p.kind == PlaceKind.ROOM) {
+            // The same number on several rooms: say which one this is.
+            all.neighbourOf(p)?.takeIf { p.shared }?.let {
+                return getString(R.string.in_near_room, roomKind(), it)
+            }
             return if (p.approximate) {
                 getString(R.string.in_room_approximate, roomKind())
             } else {

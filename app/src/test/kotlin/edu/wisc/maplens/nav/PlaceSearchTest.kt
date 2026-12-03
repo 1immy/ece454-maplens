@@ -63,6 +63,39 @@ class PlaceSearchTest {
         )
     }
 
+    private fun box(label: String, x: Double) = LabelBox(label, x - 2, 3.0, x + 2, 6.0)
+
+    @Test
+    fun `a number printed on two rooms gives one place per room, with its own door`() {
+        val printed = listOf(
+            box("3418", 50.0),
+            box("3418", 10.0),
+            box("3540", 20.0),
+            box("1341", 40.0),
+        )
+        val all = graph.places(printed)
+        val rooms = all.filter { it.label == "3418" }
+        // Left to right as printed; the first keeps the plain key.
+        assertEquals(listOf("room:3418", "room:3418@2"), rooms.map { it.key })
+        assertEquals(listOf(listOf("D0"), listOf("D4")), rooms.map { it.nodeIds })
+        assertTrue(rooms.all { it.shared })
+        assertEquals(listOf(10.0, 50.0), rooms.map { it.printed!!.center.x })
+        // Told apart by the room printed beside each.
+        assertEquals(listOf("3540", "1341"), rooms.map { all.neighbourOf(it) })
+        // Search lists both.
+        val hits = PlaceSearch(all) { it.position.distanceTo(PixelPoint(0.0, 0.0)) }.search("3418")
+        assertEquals(listOf("room:3418", "room:3418@2"), hits.map { it.place.key })
+    }
+
+    @Test
+    fun `a room with several doors and one printed number stays one place`() {
+        val all = graph.places(listOf(box("3418", 30.0)))
+        val room = all.single { it.label == "3418" }
+        assertEquals(listOf("D0", "D4"), room.nodeIds)
+        assertEquals(false, room.shared)
+        assertNull(all.neighbourOf(room))
+    }
+
     @Test
     fun `prefix matches come before contains matches, closer first`() {
         val hits = search.search("34")

@@ -3,6 +3,7 @@ package edu.wisc.maplens.building
 import edu.wisc.maplens.model.FloorGraph
 import edu.wisc.maplens.model.FloorGraphJson
 import edu.wisc.maplens.model.NodeType
+import edu.wisc.maplens.nav.LabelBox
 import edu.wisc.maplens.nav.places
 import edu.wisc.maplens.nav.smoothedCorridors
 import edu.wisc.maplens.nav.startingAt
@@ -41,6 +42,48 @@ class EngineeringHallTest {
             assertTrue(File(folder, floor.image).length() > 0, floor.image)
             assertTrue(File(folder, checkNotNull(floor.labels)).isFile, "${floor.labels}")
             assertTrue(g.roomDestinations().size >= 40, "floor ${floor.id} rooms")
+        }
+    }
+
+    /** Where each number is printed on [floor] (labels.tsv), one box per printed copy. */
+    private fun printed(floor: BuildingFloor) =
+        File(folder, checkNotNull(floor.labels)).readLines().mapNotNull { line ->
+            val parts = line.split('	')
+            val box = parts.drop(1).mapNotNull(String::toDoubleOrNull)
+            if (parts.size != 5 || box.size != 4) return@mapNotNull null
+            LabelBox(parts[0], box[0], box[1], box[2], box[3])
+        }
+
+    @Test
+    fun `a number printed on two rooms gives two places, each walked to its own door`() {
+        val twice = mapOf(
+            "B" to listOf("B7"),
+            "1" to listOf("1023"),
+            "4" to listOf("4608", "4611", "4613", "4621"),
+        )
+        for ((id, labels) in twice) {
+            val floor = checkNotNull(building.floor(id))
+            val g = graphs.getValue(id)
+            val all = g.places(printed(floor))
+            for (label in labels) {
+                val rooms = all.filter { it.label == label }
+                assertEquals(2, rooms.size, "floor $id room $label")
+                assertTrue(rooms.all { it.shared }, "floor $id room $label")
+                assertTrue(rooms[0].nodeIds.intersect(rooms[1].nodeIds.toSet()).isEmpty())
+                for ((room, other) in listOf(rooms[0] to rooms[1], rooms[1] to rooms[0])) {
+                    // Each room's door is nearer its own printed number than the other's.
+                    val door = g.nodes.getValue(room.nodeIds.single()).position
+                    val own = door.distanceTo(room.printed!!.center)
+                    assertTrue(own < door.distanceTo(other.printed!!.center), "$label $door")
+                    assertNotNull(router.route(g, g.startNodeId, room.nodeIds.single()))
+                }
+            }
+        }
+        // Every other room on every floor is printed once.
+        for (floor in building.floors) {
+            val repeated = printed(floor).groupBy { it.label }.filterValues { it.size > 1 }.keys
+            val known = twice[floor.id].orEmpty().toSet()
+            assertEquals(known, repeated - setOf("RESTROOM-MEN", "RESTROOM-WOMEN"), floor.id)
         }
     }
 
