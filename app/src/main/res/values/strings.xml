@@ -17,6 +17,10 @@
   <string name="home_dev_temi">temi guide robot</string>
   <string name="home_dev_temi_detail">Connect temi or its simulator, align maps, mark doors</string>
   <string name="home_dev_recorder_detail">Record walking traces to CSV (debug builds)</string>
+  <string name="home_dev_traces">Record Live walks</string>
+  <string name="state_on">On</string>
+  <string name="state_off">Off</string>
+  <string name="home_dev_traces_detail">Save raw sensors of each walk for replay; the newest %1$d are kept</string>
   <string name="home_scan">Scan evacuation map</string>
   <string name="home_scan_hint">Photograph the floor map on the wall to add a floor.</string>
   <string name="home_swipe_hint">Swipe right to pin, left to delete.</string>

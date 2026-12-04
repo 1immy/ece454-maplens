@@ -281,7 +281,8 @@ class IndoorNavActivity : ComponentActivity() {
             onHeading = ::onLiveHeading,
             onStats = ::onLiveStats,
             onMoving = ::onLiveMoving,
-            traceDir = getExternalFilesDir("sessions"),
+            traceDir = getExternalFilesDir("sessions")
+                ?.takeIf { AppMode.recordsTraces(this) },
             onCandidate = { t, verdict, bob ->
                 if (following) logIo.execute { log?.candidate(t, verdict, bob) }
             },
@@ -2555,7 +2556,7 @@ class IndoorNavActivity : ComponentActivity() {
             lastConfidence = null
             highStreak = 0
             renderConfidence(low = false, state = null)
-            openLog("live", p.label ?: p.key, facing.bearingRad)
+            openLog("live", p.label ?: p.key, facing.bearingRad, live.traceFile?.name)
             startedAt = SystemClock.elapsedRealtime()
             show(Screen.NAVIGATE)
             // Facing away from the route? Turn first, as a maps app says "Head north" before
@@ -3554,7 +3555,15 @@ class IndoorNavActivity : ComponentActivity() {
         showSnack(getString(R.string.checkpoint_result, result.label, result.errorMeters, verdict))
     }
 
-    private fun openLog(mode: String, destination: String, facingRad: Double) {
+    /**
+     * [traceName]: the walk's raw sensor recording, noted in the log so the two can be matched.
+     */
+    private fun openLog(
+        mode: String,
+        destination: String,
+        facingRad: Double,
+        traceName: String? = null,
+    ) {
         val dir = getExternalFilesDir("sessions") ?: File(filesDir, "sessions")
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val file = File(dir, "session-$stamp-$mode-$destination.csv")
@@ -3566,6 +3575,7 @@ class IndoorNavActivity : ComponentActivity() {
                 dir.mkdirs()
                 SessionLog(file.bufferedWriter()).apply {
                     start(now, mode, destination, facingRad, stepK)
+                    traceName?.let { trace(now, it) }
                 }
             }.getOrNull()
         }

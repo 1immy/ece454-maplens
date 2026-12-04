@@ -69,7 +69,8 @@ class LiveMotionSource(
     private val onMoving: ((Boolean) -> Unit)? = null,
     /**
      * Optional: a folder to record each live walk's raw sensors into (`trace-*.csv`, the
-     * recorder's format), so a walk that felt wrong can be replayed exactly offline.
+     * recorder's format), so a walk that felt wrong can be replayed exactly offline. Only the
+     * newest [TraceFiles.KEEP] recordings are kept (#76).
      */
     private val traceDir: File? = null,
     /** Optional: every detected footfall with the walking gate's verdict and the bob then. */
@@ -251,19 +252,32 @@ class LiveMotionSource(
     /** Worker thread only: the walk being recorded, if [traceDir] is set. */
     private var trace: TraceCsvWriter? = null
 
+    /**
+     * The file this walk's raw sensors go to, or null when not recording. Set on the worker
+     * before [begin]'s `done` is posted, so `done` can read it on the main thread.
+     */
+    @Volatile
+    var traceFile: File? = null
+        private set
+
     private fun openTrace() {
         closeTrace()
         val dir = traceDir ?: return
-        trace = runCatching {
+        runCatching {
             dir.mkdirs()
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-            TraceCsvWriter(File(dir, "trace-$stamp.csv").bufferedWriter())
-        }.getOrNull()
+            val file = TraceFiles.newFile(dir, stamp)
+            trace = TraceCsvWriter(file.bufferedWriter())
+            traceFile = file
+            // The new walk is the newest, so it is always kept.
+            TraceFiles.prune(dir)
+        }
     }
 
     private fun closeTrace() {
         runCatching { trace?.close() }
         trace = null
+        traceFile = null
     }
 
     private fun record(type: Int, timestampNs: Long, values: FloatArray) {

@@ -79,6 +79,12 @@ class SessionLog(private val out: Writer) {
     fun start(timestampNs: Long, mode: String, room: String, facingRad: Double, kPx: Double) =
         row(timestampNs, "start", "$mode:$room", kPx = kPx, extra = fmt(facingRad))
 
+    /**
+     * The raw sensor recording of this walk (`trace-*.csv`, #76), by file name, so the two can
+     * be matched for replay. Written right after [start] when the walk is recorded.
+     */
+    fun trace(timestampNs: Long, fileName: String) = row(timestampNs, "trace", fileName)
+
     fun pose(pose: PoseEstimate) =
         row(pose.timestampNanos, "pose", "", pose, kPx = pose.stepLengthPx)
 

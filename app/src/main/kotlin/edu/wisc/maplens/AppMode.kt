@@ -2,6 +2,7 @@ package edu.wisc.maplens
 
 import android.app.AlertDialog
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -25,6 +26,24 @@ internal object AppMode {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_DEVELOPER, on).apply()
     }
+
+    /**
+     * Whether Live walks record their raw sensors (`trace-*.csv`, #76). On by default in debug
+     * builds, off in release; Developer on the home screen switches it either way.
+     */
+    fun recordsTraces(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_TRACES, isDebuggable(context))
+
+    fun setRecordsTraces(context: Context, on: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_TRACES, on).apply()
+    }
+
+    private fun isDebuggable(context: Context): Boolean =
+        context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    private const val KEY_TRACES = "record_traces"
 }
 
 /**
