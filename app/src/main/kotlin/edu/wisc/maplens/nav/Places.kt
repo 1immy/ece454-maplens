@@ -166,8 +166,13 @@ fun FloorGraph.corridorAtDoor(door: String, maxPx: Double = MAX_WALKWAY_PX): Str
     }
 }
 
-/** Longest doorway walkway stepped back along (door gap to corridor centre line). */
-const val MAX_WALKWAY_PX = 80.0
+/**
+ * Longest doorway walkway stepped back along (door gap to corridor centre line): a doorway's
+ * own stub, about 2.5 m on the bundled floors. A door at the end of anything longer (B22's door
+ * at the back of an alcove, a room entered through another) keeps "I'm here" at the door: the
+ * corridor at the far end is metres away from where the user stands.
+ */
+const val MAX_WALKWAY_PX = 30.0
 
 /** Longest stairwell or lift link stepped back along (landing to corridor). */
 const val MAX_SHAFT_LINK_PX = 140.0
@@ -185,8 +190,9 @@ fun FloorGraph.nearestRoomLabel(point: PixelPoint): String? {
 data class PlaceMatch(val place: Place, val matched: IntRange?)
 
 /**
- * Ranks [places] for a typed query, the way a map search box does: room numbers that start
- * with the query first, then ones that contain it, then features whose name starts with it.
+ * Ranks [places] for a typed query, the way a map search box does: the room number typed
+ * exactly first, then numbers that start with the query, then ones that contain it, then
+ * features whose name starts with it.
  * Within a rank, closer places (by [walkPx], route length from START) come first.
  */
 class PlaceSearch(
@@ -201,13 +207,15 @@ class PlaceSearch(
             if (label != null) {
                 val at = label.indexOf(q)
                 when {
-                    at == 0 -> Triple(place, 0, at until at + q.length)
-                    at > 0 -> Triple(place, 1, at until at + q.length)
+                    // The very number typed first: "B22" before B221, B222 and B227.
+                    label == q -> Triple(place, 0, at until at + q.length)
+                    at == 0 -> Triple(place, 1, at until at + q.length)
+                    at > 0 -> Triple(place, 2, at until at + q.length)
                     else -> null
                 }
             } else {
                 val words = KEYWORDS.getValue(place.kind)
-                if (words.any { it.startsWith(q) }) Triple(place, 2, null) else null
+                if (words.any { it.startsWith(q) }) Triple(place, 3, null) else null
             }
         }
         return ranked

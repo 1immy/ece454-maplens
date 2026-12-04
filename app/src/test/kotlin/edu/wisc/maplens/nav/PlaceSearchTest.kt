@@ -105,6 +105,20 @@ class PlaceSearchTest {
     }
 
     @Test
+    fun `the exact number comes before longer numbers that start with it, however far`() {
+        // 3540 is closer than 354 here, but "354" typed means room 354 first.
+        val near = graph.places() + Place(
+            "room:354",
+            PlaceKind.ROOM,
+            "354",
+            listOf("D3"),
+            PixelPoint(500.0, 0.0),
+        )
+        val hits = PlaceSearch(near) { it.position.distanceTo(PixelPoint(0.0, 0.0)) }.search("354")
+        assertEquals(listOf("354", "3540", "3541"), hits.map { it.place.label })
+    }
+
+    @Test
     fun `within a rank closer rooms come first`() {
         assertEquals(
             listOf("3418", "3540", "3541", "1341"),
@@ -251,5 +265,35 @@ class PlaceSearchTest {
         assertEquals("J", g.corridorAtDoor("R"))
         // A node on the corridor (two ways out) is already in the corridor.
         assertEquals("J", g.corridorAtDoor("J"))
+    }
+
+    @Test
+    fun `a door at the back of an alcove keeps the start at the door`() {
+        // Corridor A - J - B; an alcove J - R 50 px deep with the door R at its back (EH B22).
+        val pts = mapOf(
+            "A" to PixelPoint(0.0, 0.0),
+            "J" to PixelPoint(50.0, 0.0),
+            "B" to PixelPoint(100.0, 0.0),
+            "R" to PixelPoint(50.0, 50.0),
+        )
+        val nodes = pts.mapValues { (id, at) ->
+            Node(id, at, if (id == "R") NodeType.DOOR else NodeType.JUNCTION)
+        }
+        fun e(a: String, b: String) = Edge(
+            "$a$b",
+            a,
+            b,
+            listOf(pts.getValue(a), pts.getValue(b)),
+            pts.getValue(a).distanceTo(pts.getValue(b)),
+        )
+        val g = FloorGraph(
+            buildingId = "t",
+            floor = "B",
+            nodes = nodes,
+            edges = listOf(e("A", "J"), e("J", "B"), e("J", "R")),
+            landmarks = listOf(Landmark("B22", "R", 1f)),
+            startNodeId = "A",
+        )
+        assertEquals("R", g.corridorAtDoor("R"))
     }
 }
