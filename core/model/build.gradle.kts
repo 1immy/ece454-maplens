@@ -26,4 +26,9 @@ dependencies {
 tasks.test {
     // Lets tests check every fixture in data/fixtures without fragile relative paths.
     systemProperty("maplens.fixtures", rootProject.file("data/fixtures").absolutePath)
+    // ...and reruns them when a fixture changes: without this a test run after editing only a
+    // map (a .graph.json) reports the old pass, since Gradle sees no input of the test change.
+    inputs.dir(rootProject.file("data/fixtures"))
+        .withPropertyName("fixtures")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
