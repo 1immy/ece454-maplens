@@ -44,20 +44,49 @@ data class Place(
      * means "near the room, check the door sign".
      */
     val approximate: Boolean = false,
+    /** Where its number is printed on the map, when known: the pin and the key a tap hits. */
+    val printed: LabelBox? = null,
+    /**
+     * Its number is printed on more than one room ([printed] is this one's): routes go to
+     * [nodeIds], this room's own doors, never to the nearest room with the same number.
+     */
+    val shared: Boolean = false,
 )
 
-/** Every room with a door on the graph, then each exit, elevator, AED and restroom. */
-fun FloorGraph.places(): List<Place> {
-    val rooms = roomDestinations().map { label ->
+/**
+ * Every room with a door on the graph, then each exit, elevator, AED and restroom. [printed]
+ * says where each number is printed: a number printed on several rooms (EH 4th floor's row of
+ * 4608, 4611, 4613, 4621) gives one place per room, each with the doors nearest its number,
+ * so any of them can be picked and walked to. The first keeps the plain key "room:4608", the
+ * others "room:4608@2" and on, left to right as printed.
+ */
+fun FloorGraph.places(printed: List<LabelBox> = emptyList()): List<Place> {
+    val boxes = printed.groupBy { it.label }
+    val rooms = roomDestinations().flatMap { label ->
         val doors = nodesForLabel(label)
-        Place(
-            "room:$label",
+        val copies = boxes[label].orEmpty().sortedWith(compareBy({ it.left }, { it.top }))
+        fun room(key: String, at: List<String>, box: LabelBox?, shared: Boolean) = Place(
+            key,
             PlaceKind.ROOM,
             label,
-            doors,
-            nodes.getValue(doors.first()).position,
-            approximate = doors.all(DoorIds::isApproximate),
+            at,
+            nodes.getValue(at.first()).position,
+            approximate = at.all(DoorIds::isApproximate),
+            printed = box,
+            shared = shared,
         )
+        if (copies.size < 2) {
+            return@flatMap listOf(room("room:$label", doors, copies.firstOrNull(), false))
+        }
+        val byCopy = doors.groupBy { door ->
+            val at = nodes.getValue(door).position
+            copies.indices.minBy { copies[it].center.distanceTo(at) }
+        }
+        val shared = byCopy.size > 1
+        copies.indices.filter { it in byCopy }.mapIndexed { n, i ->
+            val key = if (n == 0) "room:$label" else "room:$label@${n + 1}"
+            room(key, byCopy.getValue(i), copies[i], shared)
+        }
     }
     val features = nodes.values
         .mapNotNull { node ->
@@ -119,7 +148,7 @@ fun FloorGraph.walkingDistances(from: String, all: List<Place>): Map<String, Dou
  * corridor in front of it, so a person facing the room is told to turn a quarter, not to
  * turn around and walk out of the doorway first. A door on the corridor itself is kept.
  */
-fun FloorGraph.corridorAtDoor(door: String): String {
+fun FloorGraph.corridorAtDoor(door: String, maxPx: Double = MAX_WALKWAY_PX): String {
     val adjacency = adjacency()
     if (adjacency[door].orEmpty().size != 1) return door
     var prev = door
@@ -131,14 +160,22 @@ fun FloorGraph.corridorAtDoor(door: String): String {
         val (edge, next) = ways.singleOrNull() ?: return door
         walked += edge.lengthPx
         // Longer than a doorway walkway: the door is at a corridor's end, keep it.
-        if (walked > MAX_WALKWAY_PX) return door
+        if (walked > maxPx) return door
         prev = at
         at = next
     }
 }
 
-/** Longest doorway walkway stepped back along (door gap to corridor centre line). */
-private const val MAX_WALKWAY_PX = 80.0
+/**
+ * Longest doorway walkway stepped back along (door gap to corridor centre line): a doorway's
+ * own stub, about 2.5 m on the bundled floors. A door at the end of anything longer (B22's door
+ * at the back of an alcove, a room entered through another) keeps "I'm here" at the door: the
+ * corridor at the far end is metres away from where the user stands.
+ */
+const val MAX_WALKWAY_PX = 30.0
+
+/** Longest stairwell or lift link stepped back along (landing to corridor). */
+const val MAX_SHAFT_LINK_PX = 140.0
 
 /** The labelled room nearest to [point] in a straight line, to describe where a feature is. */
 fun FloorGraph.nearestRoomLabel(point: PixelPoint): String? {
@@ -153,8 +190,9 @@ fun FloorGraph.nearestRoomLabel(point: PixelPoint): String? {
 data class PlaceMatch(val place: Place, val matched: IntRange?)
 
 /**
- * Ranks [places] for a typed query, the way a map search box does: room numbers that start
- * with the query first, then ones that contain it, then features whose name starts with it.
+ * Ranks [places] for a typed query, the way a map search box does: the room number typed
+ * exactly first, then numbers that start with the query, then ones that contain it, then
+ * features whose name starts with it.
  * Within a rank, closer places (by [walkPx], route length from START) come first.
  */
 class PlaceSearch(
@@ -169,13 +207,15 @@ class PlaceSearch(
             if (label != null) {
                 val at = label.indexOf(q)
                 when {
-                    at == 0 -> Triple(place, 0, at until at + q.length)
-                    at > 0 -> Triple(place, 1, at until at + q.length)
+                    // The very number typed first: "B22" before B221, B222 and B227.
+                    label == q -> Triple(place, 0, at until at + q.length)
+                    at == 0 -> Triple(place, 1, at until at + q.length)
+                    at > 0 -> Triple(place, 2, at until at + q.length)
                     else -> null
                 }
             } else {
                 val words = KEYWORDS.getValue(place.kind)
-                if (words.any { it.startsWith(q) }) Triple(place, 2, null) else null
+                if (words.any { it.startsWith(q) }) Triple(place, 3, null) else null
             }
         }
         return ranked
@@ -243,4 +283,15 @@ fun FloorGraph.startingAt(nodeId: String): FloorGraph {
     val plain = poster.copy(type = if (ways >= 2) NodeType.JUNCTION else NodeType.DEAD_END)
     val here = nodes.getValue(nodeId).copy(type = NodeType.START)
     return copy(nodes = nodes + (plain.id to plain) + (here.id to here), startNodeId = nodeId)
+}
+
+/**
+ * For a room whose number is printed on several rooms ([Place.shared]): the nearest other
+ * room number printed beside it, so the copies can be told apart ("near room 4606").
+ */
+fun List<Place>.neighbourOf(p: Place): String? {
+    val at = p.printed?.center ?: return null
+    return filter { it.kind == PlaceKind.ROOM && it.label != p.label && it.printed != null }
+        .minByOrNull { it.printed!!.center.distanceTo(at) }
+        ?.label
 }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- Accessibility actions on the map (TalkBack's actions menu). -->
+  <item name="a11y_map_zoom_in" type="id" />
+  <item name="a11y_map_zoom_out" type="id" />
+  <item name="a11y_map_show_all" type="id" />
+  <!-- A list row's swipe actions, for TalkBack and Switch Access. -->
+  <item name="a11y_swipe_start" type="id" />
+  <item name="a11y_swipe_end" type="id" />
+</resources>

@@ -62,7 +62,43 @@ internal class SwipeRow(
     init {
         addView(back, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        // A swipe can't be done with TalkBack or Switch Access: its actions are offered in
+        // the card's actions menu instead ("Pin", "Delete"), as Gmail's rows do.
+        card.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(
+                host: View,
+                info: android.view.accessibility.AccessibilityNodeInfo,
+            ) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                if (!swipeEnabled) return
+                swipeActions().forEach { (id, action) ->
+                    info.addAction(
+                        android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                            id,
+                            action.label,
+                        ),
+                    )
+                }
+            }
+
+            override fun performAccessibilityAction(
+                host: View,
+                action: Int,
+                args: android.os.Bundle?,
+            ): Boolean {
+                val swipe = swipeActions().firstOrNull { it.first == action }?.second
+                    ?: return super.performAccessibilityAction(host, action, args)
+                if (!swipeEnabled) return false
+                swipe.run()
+                return true
+            }
+        }
     }
+
+    /** The row's swipe actions, once each (a building's two sides are the same action). */
+    private fun swipeActions(): List<Pair<Int, SwipeAction>> =
+        listOf(R.id.a11y_swipe_start to startAction, R.id.a11y_swipe_end to endAction)
+            .distinctBy { it.second }
 
     private fun side(action: SwipeAction, gravity: Int): View = LinearLayout(context).apply {
         this.gravity = Gravity.CENTER_VERTICAL or gravity

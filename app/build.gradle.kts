@@ -71,6 +71,11 @@ dependencies {
 tasks.withType<Test>().configureEach {
     // Lets replay tests read data/fixtures (recorded traces) without fragile relative paths.
     systemProperty("maplens.fixtures", rootProject.file("data/fixtures").absolutePath)
+    // ...and reruns them when a fixture changes: without this a test run after editing only a
+    // map (a .graph.json) reports the old pass, since Gradle sees no input of the test change.
+    inputs.dir(rootProject.file("data/fixtures"))
+        .withPropertyName("fixtures")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
     // Optional: a live walk pulled from the phone, replayed by LiveWalkReplayTest.
     System.getenv("MAPLENS_WALK")?.let { systemProperty("maplens.walk", it) }
     System.getenv("MAPLENS_WALK_FACING")?.let { systemProperty("maplens.walk.facing", it) }

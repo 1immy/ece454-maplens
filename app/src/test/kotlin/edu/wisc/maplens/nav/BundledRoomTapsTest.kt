@@ -54,8 +54,8 @@ class BundledRoomTapsTest {
                     PixelPoint(b.right + 10, c.y),
                 )) {
                     val hit = finder.roomAt(p, 12.0) ?: continue
-                    val other = labels.firstOrNull { it.label == hit.label } ?: continue
-                    val d = other.center.distanceTo(p)
+                    val d = labels.filter { it.label == hit.label }
+                        .minOfOrNull { it.center.distanceTo(p) } ?: continue
                     if (hit.label != b.label && d > FAR_PX) {
                         far += "${b.label}->${hit.label} ${d.toInt()}"
                     }

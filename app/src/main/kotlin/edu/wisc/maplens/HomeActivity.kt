@@ -30,12 +30,14 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import edu.wisc.maplens.building.Building
 import edu.wisc.maplens.building.BuildingAssets
+import edu.wisc.maplens.live.TraceFiles
 import java.text.DateFormat
 import java.text.NumberFormat
 import java.util.Date
@@ -298,6 +300,7 @@ class HomeActivity : ComponentActivity() {
                         spaced(top = 8),
                     )
                 }
+                addView(traceRow(), spaced(top = 8))
             }
         }
         val scroll = ScrollView(this).apply {
@@ -1151,6 +1154,32 @@ class HomeActivity : ComponentActivity() {
                 )
             }
         }
+
+    /**
+     * Developer switch: record each Live walk's raw sensors (#76). On by default in debug
+     * builds, off in release; only the newest few recordings are kept.
+     */
+    private fun traceRow(): View {
+        val toggle = Switch(this).apply {
+            isChecked = AppMode.recordsTraces(this@HomeActivity)
+            // The whole row toggles it, and says its state to TalkBack.
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val title = getString(R.string.home_dev_traces)
+        val detail = getString(R.string.home_dev_traces_detail, TraceFiles.KEEP)
+        fun state() = getString(if (toggle.isChecked) R.string.state_on else R.string.state_off)
+        return devRow(R.drawable.ic_walk, title, detail, trailing = toggle) {
+            toggle.isChecked = !toggle.isChecked
+            AppMode.setRecordsTraces(this, toggle.isChecked)
+        }.apply {
+            contentDescription = "$title. $detail. ${state()}"
+            toggle.setOnCheckedChangeListener { _, _ ->
+                contentDescription = "$title. $detail. ${state()}"
+            }
+        }
+    }
 
     /** A debug-only screen, when this build has it (they live in the debug source set). */
     private fun debugIntent(name: String): Intent? {

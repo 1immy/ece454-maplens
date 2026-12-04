@@ -66,12 +66,14 @@ fun FloorGraph.facingOptions(
             .filter { bearingDifference(it.bearingRad, bearing) <= FACING_MATCH_RAD }
             .minByOrNull { bearingDifference(it.bearingRad, bearing) }
         val nearest = match ?: corridors.minBy { bearingDifference(it.bearingRad, bearing) }
+        // The room the user stands at names its own two ways first, even where its doorway
+        // walkway runs that way: "facing room 2548", not "past room 2548".
         val description = when {
-            match != null -> describeToward(nodeId, match.edgeId)
             toLandmark != null && bearingDifference(bearing, toLandmark) <= PI / 4 ->
                 "facing $landmarkName"
             toLandmark != null && bearingDifference(bearing, toLandmark + PI) <= PI / 4 ->
                 "with your back to $landmarkName"
+            match != null -> describeToward(nodeId, match.edgeId)
             toLandmark != null -> "facing the wall"
             bearingDifference(bearing, -PI / 2) <= PI / 4 -> "facing the map poster"
             bearingDifference(bearing, PI / 2) <= PI / 4 -> "with your back to the map poster"

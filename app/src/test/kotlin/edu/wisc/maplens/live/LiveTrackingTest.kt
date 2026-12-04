@@ -224,4 +224,13 @@ class LiveTrackingTest {
         assertTrue(options.all { it.description.isNotBlank() })
         assertEquals(eh3.edges.size, eh3.corridorIds().size)
     }
+
+    @Test
+    fun `facing the room you stand at says so even along its doorway walkway`() {
+        // Standing at J, where the walkway up to U leaves the corridor; the room is printed above.
+        val options = graph.facingOptions("J", PixelPoint(200.0, -150.0), "room 3999")
+            .associate { it.arrow to it.description }
+        assertEquals("facing room 3999", options["↑"])
+        assertEquals("with your back to room 3999", options["↓"])
+    }
 }

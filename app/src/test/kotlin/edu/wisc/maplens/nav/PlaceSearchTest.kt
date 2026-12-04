@@ -63,12 +63,59 @@ class PlaceSearchTest {
         )
     }
 
+    private fun box(label: String, x: Double) = LabelBox(label, x - 2, 3.0, x + 2, 6.0)
+
+    @Test
+    fun `a number printed on two rooms gives one place per room, with its own door`() {
+        val printed = listOf(
+            box("3418", 50.0),
+            box("3418", 10.0),
+            box("3540", 20.0),
+            box("1341", 40.0),
+        )
+        val all = graph.places(printed)
+        val rooms = all.filter { it.label == "3418" }
+        // Left to right as printed; the first keeps the plain key.
+        assertEquals(listOf("room:3418", "room:3418@2"), rooms.map { it.key })
+        assertEquals(listOf(listOf("D0"), listOf("D4")), rooms.map { it.nodeIds })
+        assertTrue(rooms.all { it.shared })
+        assertEquals(listOf(10.0, 50.0), rooms.map { it.printed!!.center.x })
+        // Told apart by the room printed beside each.
+        assertEquals(listOf("3540", "1341"), rooms.map { all.neighbourOf(it) })
+        // Search lists both.
+        val hits = PlaceSearch(all) { it.position.distanceTo(PixelPoint(0.0, 0.0)) }.search("3418")
+        assertEquals(listOf("room:3418", "room:3418@2"), hits.map { it.place.key })
+    }
+
+    @Test
+    fun `a room with several doors and one printed number stays one place`() {
+        val all = graph.places(listOf(box("3418", 30.0)))
+        val room = all.single { it.label == "3418" }
+        assertEquals(listOf("D0", "D4"), room.nodeIds)
+        assertEquals(false, room.shared)
+        assertNull(all.neighbourOf(room))
+    }
+
     @Test
     fun `prefix matches come before contains matches, closer first`() {
         val hits = search.search("34")
         assertEquals(listOf("3418", "1341"), hits.map { it.place.label })
         assertEquals(0..1, hits[0].matched)
         assertEquals(1..2, hits[1].matched)
+    }
+
+    @Test
+    fun `the exact number comes before longer numbers that start with it, however far`() {
+        // 3540 is closer than 354 here, but "354" typed means room 354 first.
+        val near = graph.places() + Place(
+            "room:354",
+            PlaceKind.ROOM,
+            "354",
+            listOf("D3"),
+            PixelPoint(500.0, 0.0),
+        )
+        val hits = PlaceSearch(near) { it.position.distanceTo(PixelPoint(0.0, 0.0)) }.search("354")
+        assertEquals(listOf("354", "3540", "3541"), hits.map { it.place.label })
     }
 
     @Test
@@ -218,5 +265,35 @@ class PlaceSearchTest {
         assertEquals("J", g.corridorAtDoor("R"))
         // A node on the corridor (two ways out) is already in the corridor.
         assertEquals("J", g.corridorAtDoor("J"))
+    }
+
+    @Test
+    fun `a door at the back of an alcove keeps the start at the door`() {
+        // Corridor A - J - B; an alcove J - R 50 px deep with the door R at its back (EH B22).
+        val pts = mapOf(
+            "A" to PixelPoint(0.0, 0.0),
+            "J" to PixelPoint(50.0, 0.0),
+            "B" to PixelPoint(100.0, 0.0),
+            "R" to PixelPoint(50.0, 50.0),
+        )
+        val nodes = pts.mapValues { (id, at) ->
+            Node(id, at, if (id == "R") NodeType.DOOR else NodeType.JUNCTION)
+        }
+        fun e(a: String, b: String) = Edge(
+            "$a$b",
+            a,
+            b,
+            listOf(pts.getValue(a), pts.getValue(b)),
+            pts.getValue(a).distanceTo(pts.getValue(b)),
+        )
+        val g = FloorGraph(
+            buildingId = "t",
+            floor = "B",
+            nodes = nodes,
+            edges = listOf(e("A", "J"), e("J", "B"), e("J", "R")),
+            landmarks = listOf(Landmark("B22", "R", 1f)),
+            startNodeId = "A",
+        )
+        assertEquals("R", g.corridorAtDoor("R"))
     }
 }
