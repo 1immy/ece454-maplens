@@ -21,10 +21,12 @@ data class Anchor(val label: String, val map: PixelPoint, val robotX: Double, va
  * scale will show up as a large residual: then anchor near where temi will actually walk.
  */
 class MapAlignment private constructor(
-    private val a: Double,
-    private val b: Double,
-    private val tx: Double,
-    private val ty: Double,
+    /** With [b]: scale × (cos, sin) of the rotation between the frames. */
+    val a: Double,
+    val b: Double,
+    /** Where temi's map origin lands on the MapLens map, px. */
+    val tx: Double,
+    val ty: Double,
     /** Root-mean-square misfit of the anchors, map px. */
     val rmsPx: Double,
 ) {
@@ -98,6 +100,15 @@ class MapAlignment private constructor(
                 } / anchors.size,
             )
             return MapAlignment(c, d, tx, ty, rms)
+        }
+
+        /**
+         * The alignment with these parameters, as saved, or from [AutoAlign]: temi metres
+         * (x, −y) turned by atan2([b], [a]), scaled by |([a], [b])| px per metre, then shifted.
+         */
+        fun of(a: Double, b: Double, tx: Double, ty: Double, rmsPx: Double = 0.0): MapAlignment {
+            require(a * a + b * b > 1e-12) { "zero scale" }
+            return MapAlignment(a, b, tx, ty, rmsPx)
         }
 
         /** A made-up alignment for the simulator: [pxPerMeter] px per metre, map origin at 0. */

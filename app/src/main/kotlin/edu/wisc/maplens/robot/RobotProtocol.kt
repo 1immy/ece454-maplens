@@ -46,6 +46,12 @@ sealed interface RobotCommand {
     data class Screen(val message: String, val button: String?) : RobotCommand
 
     data object ListLocations : RobotCommand
+
+    /**
+     * Joystick (`skidJoy`): [forward] and [turn] from -1 to 1 (turn + = left). temi moves a
+     * moment per command, so a held stick is sent several times a second.
+     */
+    data class Joy(val forward: Double, val turn: Double) : RobotCommand
 }
 
 /** temi's go-to states, as the SDK reports them. */
@@ -125,6 +131,11 @@ object RobotProtocol {
                 command.button?.let { put("button", it) }
             }
             RobotCommand.ListLocations -> put("type", "listLocations")
+            is RobotCommand.Joy -> {
+                put("type", "joy")
+                put("forward", command.forward)
+                put("turn", command.turn)
+            }
         }
     }.toString()
 
@@ -223,6 +234,7 @@ object RobotProtocol {
             "detection" -> RobotCommand.Detection(o.bool("on") ?: true, o.num("maxDistance") ?: 3.0)
             "screen" -> RobotCommand.Screen(o.string("message").orEmpty(), o.string("button"))
             "listLocations" -> RobotCommand.ListLocations
+            "joy" -> RobotCommand.Joy(o.num("forward") ?: 0.0, o.num("turn") ?: 0.0)
             else -> null
         }
     }

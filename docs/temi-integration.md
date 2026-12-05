@@ -1,5 +1,109 @@
 # temi guide robot: setup and connection
 
+> Picking this up for a test on the real temi? Start with [temi-monday-handoff.md](temi-monday-handoff.md).
+
+There are two ways to use temi:
+
+- **Kiosk (MapLens on temi), the main one.** MapLens runs on temi's own screen by the elevators.
+  Anyone can search or tap a room on temi and follow it there; temi stops at doors, waits for
+  them, then drives back to its dock. A visitor with MapLens can scan temi's QR code to see temi
+  and the route on their phone, or send temi a room from there. Decision: ADR 0013.
+- **Phone-led escort (older, Developer → temi guide robot).** The phone tracks the walker and
+  drives temi through the companion app. Described further down.
+
+## Kiosk: what you need
+
+- temi V3 (Android 11) with developer access (ADB port open), on Wi-Fi.
+- This repo on a laptop with adb. Build: `./gradlew :app:assembleTemiDebug`; APK:
+  `app/build/outputs/apk/temi/debug/app-temi-debug.apk`.
+- The phone app is now `./gradlew :app:installPhoneDebug`.
+
+## Kiosk: first time on a floor (about 20 minutes)
+
+1. **Install MapLens on temi.** `adb connect <temi-ip>:5555`, then
+   `adb install -r app/build/outputs/apk/temi/debug/app-temi-debug.apk`. Open **MapLens** from
+   temi's apps. It hides temi's top bar and asks to be the kiosk app (accept). The first time it
+   also asks for **map access** (MapLens reads temi's map) and **location / nearby devices**
+   (for temi's Wi-Fi Direct group): accept both.
+2. **Map the floor from your phone, once.** temi can't use a floor plan: it needs its own
+   lidar map. MapLens drives temi from a phone and shows the map as it grows:
+   - On temi: setup (long press the MapLens logo) → **5 · Drive and map from a phone** →
+     **Let a phone drive temi (30 min)**. A QR code appears.
+   - On the phone: MapLens → Developer → **temi map creation** → **Scan temi** → scan it.
+   - With temi on its dock, press **New map** (this erases temi's old map of the floor).
+   - Drive with the stick: slowly, mid-corridor, one full spin at each junction, along every
+     corridor temi should guide through. Hold self-closing doors open while temi passes.
+   - Finish back on the dock (**Back to dock**, or drive it), then **Save map**.
+   - A door mapped shut (a wall across a corridor on the phone's map): **temi's map editor**
+     opens temi's own editor, where the wall can be erased; or map that bit again.
+   - Without MapLens: temi's own Settings → Map and "Follow me" work too.
+3. **Setup** (long press the MapLens logo, top left of the panel):
+   - **Floor**: the floor this temi is on.
+   - **1 · Dock**: tap where temi's dock is on the map (the pin). Leave temi on its dock.
+   - **2 · Line up temi's map**: MapLens reads temi's map and fits it onto the poster. Teal dots
+     (temi's corridors) should sit on the poster's corridors. "Good fit" means ≥ 70 % of temi's
+     corridor points are within 0.6 m of a poster corridor.
+   - **3 · Check (optional)**: drive temi to a junction you can find on the map, tap where it is.
+     Two or more check points replace the automatic fit; the card says how well they agree.
+   - **4 · Doors**: tap each corridor door temi must ask someone to open.
+   - **5 · Pace**: lead distance, speed, and how long temi waits at the room before going home.
+4. **Try it**: tap a room near the elevators → **Follow me** → walk behind temi. It walks about
+   8 m, turns, and waits until it sees you within 2 m; at a marked door it asks you to open it;
+   at the room it says "Here is room …" and goes home after 20 s (or **Done**).
+
+## Kiosk: Monday test checklist
+
+| Check | Pass when |
+|---|---|
+| App starts on temi | Chip says "temi ready" (not "Simulator") |
+| Phone driving | Setup → Let a phone drive temi; phone → temi map creation → stick moves temi |
+| Map creation | New map → drive → the phone's map grows → Save map says "saved" |
+| Map access | Setup → Line up reads temi's map (no "can't read temi's map") |
+| Line-up | "Good fit"; dots on corridors; check point near 3418 agrees within ~1 m |
+| Route start | temi's marker sits at the dock on the map |
+| Short guide | 3446 from the elevators: temi stops within ~1 m of the door |
+| Waiting | Stop walking: temi turns and says it will wait; walk up: it goes on |
+| Door | At a marked door it asks; "The door is open" continues |
+| Home | After arrival it docks by itself ("home base") |
+| Pair (same Wi-Fi) | Phone → robot button → scan → temi and route show on the phone |
+| Pair (Wi-Fi Direct) | Phone not on temi's Wi-Fi: scan still connects (joins temi's group) |
+| Ask from phone | Room on phone → "Ask temi to take me" → temi starts guiding |
+| Detection units | Stand 1 m and 2 m in front: waiting ends at ≤ 2 m |
+
+Without temi, the same build runs on a phone with a simulated temi and a pretend visitor:
+`./gradlew :app:installTemiDebug` on the Pixel, and Setup → "Try on a made-up temi map" runs
+the line-up on a synthetic temi map made from the poster.
+
+## Kiosk ⇄ phone protocol
+
+Same port (8765), one JSON object per line (`app/.../robot/KioskProtocol.kt`). Positions are
+MapLens map pixels of temi's floor.
+
+| temi → phone | Fields |
+|---|---|
+| `kiosk` | building, floor, name |
+| `status` | phase (idle, chosen, guiding, door, arrived, returning), place, title, route [[x,y]…], message, remaining (m) |
+| `robot` | x, y, bearing (4 per second) |
+
+| phone → temi | Fields |
+|---|---|
+| `hello` | client |
+| `request` | place (a place key, e.g. `room:3446`) |
+| `cancel` | — |
+| `button` | id (`door_open`) |
+| `joy` | forward, turn (-1…1; sent ~10 times a second while held; only while staff allow it) |
+| `mapping` | action (`new`, `continue`, `save`, `home`, `set_home`, `editor`), name |
+
+While a phone may drive temi, temi also sends `map` (its map so far as a PNG, origin, metres per
+pixel, saved or mapping) every 3 s, `temiPose` (x, y, yaw in temi's frame) 4 times a second, and
+`notice` (what happened to a request).
+
+QR code: `maplens://temi?v=1&host=…&port=8765&building=…&floor=…&name=…[&net=…&pass=…]`.
+
+---
+
+# Phone-led escort (older)
+
 MapLens can let a temi robot walk a visitor to their room. The phone keeps doing what it
 already does (poster map, route, step tracking, rerouting, confidence) and decides where temi
 goes and when it waits. temi's own navigation does the driving and obstacle avoidance.

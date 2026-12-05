@@ -113,8 +113,11 @@ import edu.wisc.maplens.nav.walkingDistances
 import edu.wisc.maplens.robot.Carry
 import edu.wisc.maplens.robot.EscortCue
 import edu.wisc.maplens.robot.EscortState
+import edu.wisc.maplens.robot.KioskMessage
+import edu.wisc.maplens.robot.KioskPhase
 import edu.wisc.maplens.robot.RobotHub
 import edu.wisc.maplens.robot.TemiGuide
+import edu.wisc.maplens.robot.TemiPairing
 import edu.wisc.maplens.routing.AStarRouter
 import edu.wisc.maplens.routing.Reroute
 import edu.wisc.maplens.tracking.FourCheckConfidenceMonitor
@@ -326,6 +329,17 @@ class IndoorNavActivity : ComponentActivity() {
     private var guideWithTemi = false
     private var carry = Carry.HAND
     private var temi: TemiGuide? = null
+
+    /** A temi kiosk this phone paired with by its QR code ([TemiPairing]): temi leads. */
+    private lateinit var temiCard: LinearLayout
+    private lateinit var temiTitle: TextView
+    private lateinit var temiDetail: TextView
+    private lateinit var temiActions: LinearLayout
+    private var temiRouteShown = false
+    private var temiTrip: String? = null
+    private val temiListener = object : TemiPairing.Listener {
+        override fun onTemi() = renderTemi()
+    }
     private lateinit var escortCard: LinearLayout
     private lateinit var escortTitle: TextView
     private lateinit var escortDetail: TextView
@@ -597,6 +611,8 @@ class IndoorNavActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        TemiPairing.addListener(temiListener)
+        renderTemi()
         if (!liveMode) return
         live.start()
         if (resumeFollowing) {
@@ -607,6 +623,7 @@ class IndoorNavActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        TemiPairing.removeListener(temiListener)
         voice.stop()
         setWalking(false)
         // Sensors stop with the screen, so live tracking re-anchors at START on return.
@@ -688,6 +705,7 @@ class IndoorNavActivity : ComponentActivity() {
         setBannerVisible(next == Screen.NAVIGATE || next == Screen.ARRIVED)
         confidenceChip.visibility = shown(next == Screen.NAVIGATE && monitor != null)
         escortCard.visibility = shown(next == Screen.NAVIGATE && temi != null)
+        if (::temiCard.isInitialized) renderTemi()
         // Every way into navigation starts in the heading-up view.
         if (next == Screen.NAVIGATE) compass.contentDescription = getString(R.string.in_compass)
         if (next == Screen.SEARCH) {
@@ -2013,6 +2031,8 @@ class IndoorNavActivity : ComponentActivity() {
                 )
             }.withMargins(top = 16),
             here.withMargins(top = 8, bottom = 4),
+            *listOfNotNull(askTemiButton(p, enabled = meters != null)?.withMargins(bottom = 4))
+                .toTypedArray(),
         )
     }
 
@@ -3960,6 +3980,10 @@ class IndoorNavActivity : ComponentActivity() {
                 )
             }
             addView(layers, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(
+                fab(R.drawable.ic_robot, Ui.ACCENT, R.string.paired_pair) { onTemiButton() },
+                LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(12) },
+            )
             addView(compass, LinearLayout.LayoutParams(dp(48), dp(48)).apply { topMargin = dp(12) })
         }
 
@@ -3979,6 +4003,7 @@ class IndoorNavActivity : ComponentActivity() {
             addView(routeCard)
             addView(banner)
             addView(escortCard, wide().apply { topMargin = dp(8) })
+            addView(temiPairCard(), wide().apply { topMargin = dp(8) })
             addView(
                 confidenceChip,
                 LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(8) },
@@ -4651,6 +4676,172 @@ class IndoorNavActivity : ComponentActivity() {
     private fun TextView.setStartIcon(iconId: Int, tint: Int) {
         setCompoundDrawablesRelative(icon(iconId, tint, 20), null, null, null)
         compoundDrawablePadding = dp(12)
+    }
+
+    // ---- temi kiosk, paired by its QR code ----
+
+    private fun onTemiButton() {
+        if (TemiPairing.code == null) {
+            startActivity(Intent(this, PairScanActivity::class.java))
+            return
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.paired_unpair_title)
+            .setMessage(R.string.paired_unpair_body)
+            .setPositiveButton(R.string.paired_unpair) { _, _ -> TemiPairing.unpair() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /** True when the paired temi serves the floor on screen. */
+    private fun temiHere(): Boolean {
+        val k = TemiPairing.kiosk ?: return false
+        return building?.id == k.buildingId && floor?.id == k.floorId
+    }
+
+    private fun temiPairCard(): View {
+        temiTitle = text(Ui.BODY, bold = true)
+        temiDetail = text(Ui.CAPTION, Ui.INK_SECONDARY)
+        temiActions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        temiCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Ui.SURFACE, radiusDp = 20)
+            elevation = dpf(6f)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            addView(
+                LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(iconBubble(R.drawable.ic_robot, Ui.ACCENT, Ui.ACCENT_SOFT))
+                    addView(
+                        LinearLayout(context).apply {
+                            orientation = LinearLayout.VERTICAL
+                            addView(temiTitle)
+                            addView(temiDetail)
+                        },
+                        LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(12) },
+                    )
+                },
+            )
+            addView(temiActions, LinearLayout.LayoutParams(MATCH, WRAP))
+        }
+        return temiCard
+    }
+
+    /** temi on the map, its route while it guides, and what it is doing, in the card. */
+    private fun renderTemi() {
+        if (!::temiCard.isInitialized) return
+        val code = TemiPairing.code
+        val here = temiHere()
+        // The phone's own temi escort (dev screen) draws temi itself.
+        if (temi == null) {
+            val r = TemiPairing.robot.takeIf { here }
+            map.robot = r?.at
+            map.robotBearing = r?.bearing
+        }
+        val browsing = screen == Screen.BROWSE || screen == Screen.PLACE
+        temiCard.visibility = shown(code != null && browsing)
+        if (code == null) {
+            clearTemiRoute()
+            return
+        }
+        val s = TemiPairing.status
+        val title = s?.title
+        temiActions.removeAllViews()
+        when {
+            !TemiPairing.connected -> {
+                temiTitle.setText(R.string.paired_lost)
+                temiDetail.setText(R.string.paired_lost_detail)
+            }
+            !here -> {
+                temiTitle.text = getString(R.string.paired_paired, code.name)
+                temiDetail.setText(R.string.paired_other_floor)
+            }
+            s == null || s.phase == KioskPhase.IDLE -> {
+                temiTitle.text = getString(R.string.paired_paired, code.name)
+                temiDetail.setText(R.string.paired_idle)
+            }
+            s.phase == KioskPhase.CHOSEN -> {
+                temiTitle.text = getString(R.string.paired_chosen, title)
+                temiDetail.setText(R.string.paired_chosen_detail)
+            }
+            s.phase == KioskPhase.GUIDING -> {
+                temiTitle.text = getString(R.string.paired_guiding, title)
+                temiDetail.text = listOfNotNull(
+                    s.remainingMeters?.let { getString(R.string.paired_to_go, it.roundToInt()) },
+                    s.message,
+                ).joinToString(" · ")
+                temiAction(R.string.paired_stop, ButtonStyle.SECONDARY) {
+                    TemiPairing.send(KioskMessage.Cancel)
+                }
+            }
+            s.phase == KioskPhase.DOOR -> {
+                temiTitle.setText(R.string.paired_door)
+                temiDetail.setText(R.string.paired_door_detail)
+                temiAction(R.string.paired_door_open, ButtonStyle.PRIMARY) {
+                    TemiPairing.send(KioskMessage.Button(TemiGuide.DOOR_BUTTON))
+                }
+            }
+            s.phase == KioskPhase.ARRIVED -> {
+                temiTitle.text = getString(R.string.paired_arrived, title)
+                temiDetail.setText(R.string.paired_arrived_detail)
+            }
+            else -> {
+                temiTitle.setText(R.string.paired_returning)
+                temiDetail.setText(R.string.paired_idle)
+            }
+        }
+        // temi's route while browsing; the phone's own route wins once the user plans one.
+        val route = s?.route.orEmpty()
+        if (here && route.size >= 2 && browsing && TemiPairing.connected) {
+            map.route = route
+            map.pin = route.last()
+            temiRouteShown = true
+            // A new trip: show all of it once, with temi; after that the user moves the map.
+            val trip = "${s?.placeKey}:${route.first()}"
+            // After the floor (and the user's own place, which moves the camera) has loaded.
+            if (trip != temiTrip && othersReady && map.bitmap != null) {
+                temiTrip = trip
+                map.fit(route + listOfNotNull(TemiPairing.robot?.at))
+            }
+        } else {
+            clearTemiRoute()
+        }
+    }
+
+    private fun clearTemiRoute() {
+        if (!temiRouteShown) return
+        temiRouteShown = false
+        if (screen == Screen.BROWSE) {
+            map.route = emptyList()
+            map.pin = null
+        }
+    }
+
+    private fun temiAction(label: Int, style: ButtonStyle, onTap: () -> Unit) {
+        temiActions.addView(
+            styledButton(style, getString(label)).apply { setOnClickListener { onTap() } },
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) },
+        )
+    }
+
+    /** "Ask temi to take me": only with a paired temi on this floor that isn't busy. */
+    private fun askTemiButton(p: Place, enabled: Boolean): View? {
+        if (!TemiPairing.connected || !temiHere()) return null
+        val phase = TemiPairing.status?.phase
+        val busy = phase == KioskPhase.GUIDING || phase == KioskPhase.DOOR
+        return styledButton(
+            ButtonStyle.TONAL,
+            getString(R.string.paired_ask),
+            R.drawable.ic_robot,
+        ).apply {
+            isEnabled = enabled && !busy
+            setOnClickListener {
+                TemiPairing.send(KioskMessage.Request(p.key))
+                showSnack(getString(R.string.paired_asked, placeTitle(p)))
+            }
+        }
     }
 
     companion object {
