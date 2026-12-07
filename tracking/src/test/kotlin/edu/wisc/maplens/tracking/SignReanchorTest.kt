@@ -58,7 +58,15 @@ class SignReanchorTest {
 
     private val config = TrackingConfig(autoCalibrateStepLength = false)
 
-    private fun walked(steps: Int, k: Double = 10.0, seed: Int = 1): ParticleTracker {
+    /** With the sign heading fix turned on (off by default). */
+    private val fixing = config.copy(signFixesHeading = true)
+
+    private fun walked(
+        steps: Int,
+        k: Double = 10.0,
+        seed: Int = 1,
+        config: TrackingConfig = this.config,
+    ): ParticleTracker {
         val tracker = ParticleTracker(config, Random(seed))
         tracker.start(corridor, "S", right, k)
         repeat(steps) {
@@ -123,7 +131,7 @@ class SignReanchorTest {
         // Room 3410 is below the corridor; its sign hangs on the lower wall at the door. The
         // walker stands at the door and points the phone at it: truly "down" (π/2). The
         // drifted heading says 0.5 rad less, so θ0 must turn by +0.5.
-        val tracker = walked(20)
+        val tracker = walked(20, config = fixing)
         val wall = 1.0 / 0.7 * 10.0
         val result = tracker.onSighting(
             SignSighting(sign("3410"), down - 0.5, wall, roomCenter = PixelPoint(200.0, 60.0)),
@@ -137,7 +145,7 @@ class SignReanchorTest {
     fun `a sign seen at an angle places the walker along the corridor and fixes heading`() {
         // 3 m from the sign on the lower wall, 1 m off the centreline: the walker is √8 m
         // (about 40 px) before the door and truly looks atan2(1, √8) ≈ 19.5° right of ahead.
-        val tracker = walked(15)
+        val tracker = walked(15, config = fixing)
         val px = 10.0 / 0.7
         val truth = kotlin.math.atan2(1.0, kotlin.math.sqrt(8.0))
         val result = tracker.onSighting(
@@ -148,8 +156,20 @@ class SignReanchorTest {
     }
 
     @Test
-    fun `an implausible heading fix is not applied`() {
+    fun `by default a sign moves the walker but leaves the heading alone`() {
         val tracker = walked(20)
+        val wall = 1.0 / 0.7 * 10.0
+        val result = tracker.onSighting(
+            SignSighting(sign("3410"), down - 0.5, wall, roomCenter = PixelPoint(200.0, 60.0)),
+        )
+        assertTrue(result.accepted)
+        assertNull(result.headingFixRad)
+        assertEquals(200.0, tracker.pose.position.x, 15.0)
+    }
+
+    @Test
+    fun `an implausible heading fix is not applied`() {
+        val tracker = walked(20, config = fixing)
         // Measured pointing up while the sign is on the lower wall: 180° off, a wrong match.
         val result = tracker.onSighting(
             SignSighting(

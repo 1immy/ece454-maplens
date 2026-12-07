@@ -2751,6 +2751,8 @@ class IndoorNavActivity : ComponentActivity() {
     private fun handlePose(pose: PoseEstimate) {
         val s = session ?: return
         val g = guide ?: return
+        // A step already on its way when the walk ended ("Found it" mid-stride): drop it.
+        if (s.phase == Phase.ARRIVED) return
         s.onPose(pose)
         lastPose = pose
         logIo.execute { log?.pose(pose) }
@@ -3431,7 +3433,41 @@ class IndoorNavActivity : ComponentActivity() {
         etaText = eta
         etaDetail = detail
         devLine = dev
-        setSheet(row.withMargins(top = 4), dev.withMargins(top = 8, bottom = 4))
+        // The walker can see the room before the dot reaches its door: let them end there.
+        // Not on the way to the stairs or elevator of a trip to another floor.
+        val found = if (transfer == null) {
+            styledButton(ButtonStyle.TONAL, getString(R.string.in_found_it), R.drawable.ic_check)
+                .apply { setOnClickListener { foundIt() } }
+        } else {
+            null
+        }
+        setSheet(
+            row.withMargins(top = 4),
+            *listOfNotNull(found?.withMargins(top = 12)).toTypedArray(),
+            dev.withMargins(top = 8, bottom = 4),
+        )
+    }
+
+    /**
+     * The walker says they found the room: finish here, wherever the dot is. The log keeps the
+     * tracked position at that moment (a free check of the tracker); the map shows the room.
+     */
+    private fun foundIt() {
+        val s = session ?: return
+        if (s.phase == Phase.ARRIVED) return
+        val end = guide?.path?.points?.lastOrNull() ?: return
+        val tracked = lastPose ?: PoseEstimate(
+            timestampNanos = SystemClock.elapsedRealtimeNanos(),
+            position = end,
+            headingRad = 0.0,
+            edgeId = null,
+            spreadPx = 0.0,
+            topClusterWeight = 1.0,
+            stepLengthPx = stepK,
+        )
+        s.onArrived()
+        voice.announce(Announcement(getString(R.string.in_arrived), Haptic.ARRIVE))
+        arrive(tracked, foundAt = end)
     }
 
     private fun toggleVoice() {
@@ -3453,7 +3489,8 @@ class IndoorNavActivity : ComponentActivity() {
             getString(if (on) R.string.in_voice_mute else R.string.in_voice_unmute)
     }
 
-    private fun arrive(pose: PoseEstimate) {
+    /** [foundAt]: the walker ended the walk themselves ("Found it"); the dot goes there. */
+    private fun arrive(pose: PoseEstimate, foundAt: PixelPoint? = null) {
         closeSignScan()
         temi?.let { t ->
             t.onWalker(guide?.path?.lengthPx, pose.position)
@@ -3463,12 +3500,12 @@ class IndoorNavActivity : ComponentActivity() {
         setWalking(false)
         following = false
         live.pause()
-        logIo.execute { log?.arrive(pose) }
+        logIo.execute { log?.arrive(pose, found = foundAt != null) }
         // Arrived: hand the dot back from the walking model to the tracker's final position.
         map.driver = null
         puckMotion = null
         liveTrail = null
-        map.setPuck(pose.position, durationMs = 400)
+        map.setPuck(foundAt ?: pose.position, durationMs = 400)
         show(Screen.ARRIVED)
         map.navigating = false
         map.setHeading(null)

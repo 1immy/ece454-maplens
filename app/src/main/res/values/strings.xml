@@ -248,7 +248,7 @@
   <string name="conf_scan_action">Scan a sign</string>
   <string name="conf_tap_to_scan">Double tap to check your position with a room sign</string>
   <string name="sign_scan_title">Find a room sign</string>
-  <string name="sign_scan_subtitle">Walk to the nearest door, hold the phone upright and point it at the room number. This fixes where you are and which way you face.</string>
+  <string name="sign_scan_subtitle">Walk to the nearest door, hold the phone upright and point it at the room number. This fixes where you are on the map.</string>
   <string name="sign_scan_looking">Looking for room numbers…</string>
   <string name="sign_scan_looking_body">Hold the phone upright and aim at a door sign close to you.</string>
   <string name="sign_scan_reading">Reading %1$s…</string>
@@ -317,6 +317,7 @@
     <item quantity="other">%1$d steps · %2$s</item>
   </plurals>
   <string name="in_done">Done</string>
+  <string name="in_found_it">Found it, end here</string>
   <string name="in_map_description">Indoor map of Engineering Hall floor 3</string>
   <string name="nav_title">EH3 demo map</string>
   <string name="loading_map">Loading map…</string>

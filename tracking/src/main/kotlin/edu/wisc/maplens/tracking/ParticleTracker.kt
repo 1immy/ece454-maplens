@@ -268,7 +268,7 @@ class ParticleTracker(
             spreadAfterPx = last.spreadPx,
             refinedStepLengthPx = refined,
             relocated = relocated,
-            headingFixRad = seen.headingFixRad,
+            headingFixRad = seen.headingFixRad?.takeIf { config.signFixesHeading },
         ).also { lastSign = it }
     }
 

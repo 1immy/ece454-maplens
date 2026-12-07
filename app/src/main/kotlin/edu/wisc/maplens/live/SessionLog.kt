@@ -158,8 +158,18 @@ class SessionLog(private val out: Writer) {
         kPx = result.refinedStepLengthPx,
     )
 
-    fun arrive(pose: PoseEstimate) =
-        row(pose.timestampNanos, "arrive", "", pose, kPx = pose.stepLengthPx)
+    /**
+     * Arrival with the tracked pose. [found]: the walker tapped "Found it" before the dot
+     * reached the door (label `FOUND`), so the pose is where the tracker had them then.
+     */
+    fun arrive(pose: PoseEstimate, found: Boolean = false) =
+        row(
+            pose.timestampNanos,
+            "arrive",
+            if (found) "FOUND" else "",
+            pose,
+            kPx = pose.stepLengthPx
+        )
 
     fun close() = out.close()
 
