@@ -216,6 +216,9 @@ class IndoorNavActivity : ComponentActivity() {
     private var etaText: TextView? = null
     private var etaDetail: TextView? = null
     private var devLine: TextView? = null
+
+    /** "Found it": shown only once the walker is close to the room ([updateFoundIt]). */
+    private var foundButton: View? = null
     private var playButton: ImageButton? = null
     private var voiceButton: ImageButton? = null
 
@@ -767,6 +770,7 @@ class IndoorNavActivity : ComponentActivity() {
 
     private fun renderBrowseSheet() {
         etaText = null
+        foundButton = null
         val here = origin
         val title = text(Ui.HEADING, bold = true).apply {
             text = mapName ?: getString(R.string.in_building)
@@ -2803,6 +2807,7 @@ class IndoorNavActivity : ComponentActivity() {
         facingBackShown = status.facingBack
         renderBanner(g, at, k, instruction, turnAround = status.facingBack)
         renderEta(g, at, k)
+        updateFoundIt(g, at, k)
         if (status.facingBack) {
             // Once per spell of facing the wrong way, like a maps app's "Make a U-turn".
             if (!turnAroundSaid) {
@@ -3437,15 +3442,38 @@ class IndoorNavActivity : ComponentActivity() {
         // Not on the way to the stairs or elevator of a trip to another floor.
         val found = if (transfer == null) {
             styledButton(ButtonStyle.TONAL, getString(R.string.in_found_it), R.drawable.ic_check)
-                .apply { setOnClickListener { foundIt() } }
+                .apply {
+                    setOnClickListener { foundIt() }
+                    // Not at the start: it appears once the room is close ([updateFoundIt]).
+                    visibility = View.GONE
+                }
         } else {
             null
         }
+        foundButton = found
         setSheet(
             row.withMargins(top = 4),
             *listOfNotNull(found?.withMargins(top = 12)).toTypedArray(),
             dev.withMargins(top = 8, bottom = 4),
         )
+    }
+
+    /**
+     * Shows "Found it" once the room is within [FOUND_IT_METERS], or within the last half of
+     * a shorter route, so it can't end a walk right at the start. Generous on purpose: the
+     * dot may lag the walker, who can often see the door from a few doors away.
+     */
+    private fun updateFoundIt(g: RouteGuide, at: Double, k: Double) {
+        val button = foundButton ?: return
+        val leftMeters = (g.path.lengthPx - at).coerceAtLeast(0.0) / k * stride
+        val routeMeters = g.path.lengthPx / k * stride
+        val near = leftMeters <= minOf(FOUND_IT_METERS, FOUND_IT_ROUTE_SHARE * routeMeters)
+        if (near == (button.visibility == View.VISIBLE)) return
+        button.visibility = if (near) View.VISIBLE else View.GONE
+        if (near) {
+            button.alpha = 0f
+            button.animate().alpha(1f).setDuration(200).start()
+        }
     }
 
     /**
@@ -4993,6 +5021,12 @@ class IndoorNavActivity : ComponentActivity() {
         private const val DEMO_DOOR_MS = 3_000L
         private const val SNACK_MS = 3500L
         private const val THEN_WITHIN_STEPS = 25.0
+
+        /** "Found it" shows this close to the room, m... */
+        private const val FOUND_IT_METERS = 15.0
+
+        /** ...or within this share of the route's end, whichever is nearer. */
+        private const val FOUND_IT_ROUTE_SHARE = 0.5
         private const val SNAP_STEPS = 4.0
         private const val TAP_DOOR_DP = 10f
         private const val CORRIDOR_HALF_WIDTH_SHARE = 0.01
