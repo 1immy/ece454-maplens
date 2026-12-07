@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MapLens on temi's own screen: the kiosk by the elevators (docs/temi-integration.md). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+  xmlns:tools="http://schemas.android.com/tools">
+
+  <!-- Wi-Fi Direct permissions come from the main manifest (phones join, temi hosts). -->
+
+  <application>
+    <!-- A temi skill that may read temi's map, runs as temi's kiosk app, and works offline. -->
+    <meta-data
+      android:name="@string/metadata_skill"
+      android:value="@string/kiosk_skill" />
+    <meta-data
+      android:name="@string/metadata_permissions"
+      android:value="com.robotemi.permission.map" />
+    <meta-data
+      android:name="@string/metadata_kiosk"
+      android:value="TRUE" />
+    <meta-data
+      android:name="@string/metadata_open_without_internet"
+      android:value="TRUE" />
+
+    <activity
+      android:name=".temi.KioskActivity"
+      android:exported="true"
+      android:launchMode="singleTask"
+      android:screenOrientation="landscape"
+      android:windowSoftInputMode="adjustResize">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN" />
+        <category android:name="android.intent.category.LAUNCHER" />
+      </intent-filter>
+    </activity>
+    <activity
+      android:name=".temi.KioskSetupActivity"
+      android:exported="false"
+      android:screenOrientation="landscape" />
+
+    <!-- On temi the kiosk is the app: the phone home screen stays reachable, not launchable. -->
+    <activity
+      android:name=".HomeActivity"
+      tools:node="merge">
+      <intent-filter tools:node="removeAll" />
+    </activity>
+  </application>
+</manifest>

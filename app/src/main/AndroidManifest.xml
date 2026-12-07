@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+  xmlns:tools="http://schemas.android.com/tools">
 
   <uses-feature android:name="android.hardware.camera" android:required="true" />
   <uses-feature android:name="android.hardware.sensor.stepdetector" android:required="false" />
@@ -9,6 +10,16 @@
   <!-- Local link to the temi guide robot (same hotspot or Wi-Fi); no internet is used. -->
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+  <!-- Pairing with a temi kiosk: joining temi's own Wi-Fi Direct group from its QR code. -->
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+  <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+  <uses-permission
+    android:name="android.permission.ACCESS_FINE_LOCATION"
+    android:maxSdkVersion="32" />
+  <uses-permission
+    android:name="android.permission.NEARBY_WIFI_DEVICES"
+    android:usesPermissionFlags="neverForLocation"
+    tools:targetApi="33" />
   <uses-permission android:name="android.permission.VIBRATE" />
 
   <application
@@ -37,6 +48,25 @@
       android:label="@string/home_dev_nav"
       android:screenOrientation="portrait"
       android:windowSoftInputMode="adjustNothing" />
+    <!-- Developer: drive temi with a joystick and make its map from the phone. -->
+    <activity
+      android:name=".TemiMappingActivity"
+      android:exported="false"
+      android:screenOrientation="portrait" />
+    <!-- Scan the QR code on a temi kiosk's screen (or open its maplens://temi link). -->
+    <activity
+      android:name=".PairScanActivity"
+      android:exported="true"
+      android:screenOrientation="portrait">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data
+          android:host="temi"
+          android:scheme="maplens" />
+      </intent-filter>
+    </activity>
     <activity
       android:name=".HomeActivity"
       android:exported="true"

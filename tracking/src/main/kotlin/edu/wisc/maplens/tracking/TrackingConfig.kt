@@ -200,6 +200,14 @@ data class TrackingConfig(
     val signRelocates: Boolean = true,
     /** Door signs hang about this far from the corridor centreline (half a 2 m corridor). */
     val signWallOffsetMeters: Double = 1.0,
+    /**
+     * Turn θ0 by the heading a sign scan measures. Off: the fix comes from where the walker is
+     * assumed to stand (1 m wall offset, distance from text height), and a 0.3 m error there
+     * turns it by 10-20° when standing close to the sign. Field tests on EH3 (Dec 2026) left
+     * walkers facing slightly off after an otherwise correct scan, while θ0 from START plus
+     * the turn anchors was already right. The position re-anchor is unchanged.
+     */
+    val signFixesHeading: Boolean = false,
     /** A sign heading fix larger than this is distrusted (wrong side, misread) and skipped. */
     val signHeadingMaxFixDeg: Double = 100.0,
     /** σ of the Gaussian the cloud is re-weighted with around a sign anchor... */

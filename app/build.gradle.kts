@@ -31,6 +31,21 @@ android {
         }
     }
 
+    // The same app on two devices: the phone, and the temi guide robot's own screen (a kiosk by
+    // the elevators, docs/temi-integration.md). Only the temi build carries temi's SDK.
+    flavorDimensions += "device"
+    productFlavors {
+        create("phone") {
+            dimension = "device"
+            isDefault = true
+        }
+        create("temi") {
+            dimension = "device"
+            applicationIdSuffix = ".temi"
+            versionNameSuffix = "-temi"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -41,6 +56,13 @@ android {
             // Verified map graphs + straightened images, loaded with MapAssets.
             assets.srcDir(rootProject.file("data/fixtures/maps"))
         }
+    }
+}
+
+// temi is installed from a laptop in debug; its fast and release builds would only slow CI.
+androidComponents {
+    beforeVariants(selector().withFlavor("device" to "temi")) { variant ->
+        variant.enable = variant.buildType == "debug"
     }
 }
 
@@ -63,6 +85,10 @@ dependencies {
     implementation(libs.mlkit.text.recognition)
     // JSON lines to the temi companion app (robot/RobotProtocol.kt); same library as core/model.
     implementation(libs.kotlinx.serialization.json)
+    // QR codes: temi shows one to pair, the phone reads it (pure Java, no model download).
+    implementation(libs.zxing.core)
+    // temi's robot SDK, in the temi build only (it adds a content provider and appcompat).
+    "temiImplementation"(libs.temi.sdk)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)

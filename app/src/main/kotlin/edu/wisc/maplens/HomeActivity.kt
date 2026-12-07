@@ -280,6 +280,14 @@ class HomeActivity : ComponentActivity() {
                     ) { startActivity(Intent(this@HomeActivity, TemiDevActivity::class.java)) },
                     spaced(top = 8),
                 )
+                addView(
+                    devRow(
+                        R.drawable.ic_map,
+                        R.string.home_dev_temi_map,
+                        R.string.home_dev_temi_map_detail,
+                    ) { startActivity(Intent(this@HomeActivity, TemiMappingActivity::class.java)) },
+                    spaced(top = 8),
+                )
                 debugIntent(FIXTURE_EDITOR)?.let { editor ->
                     addView(
                         devRow(

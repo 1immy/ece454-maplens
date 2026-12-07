@@ -31,7 +31,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: maplens-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          # Both builds: phone and temi (one APK per flavor folder).
+          path: app/build/outputs/apk/*/debug/*.apk
           retention-days: 14
 
   tools:

@@ -213,12 +213,30 @@ class SimulatedTemi(
                 RobotEvent.Error("The simulator has no saved locations")
             )
             RobotCommand.ListLocations -> emit(RobotEvent.Locations(emptyList()))
+            is RobotCommand.Joy -> {
+                target = null
+                turnLeft = 0.0
+                joyForward = command.forward.coerceIn(-1.0, 1.0)
+                joyTurn = command.turn.coerceIn(-1.0, 1.0)
+                joyLeft = JOY_HOLD_S
+            }
             is RobotCommand.Hello, is RobotCommand.Screen -> Unit
         }
     }
 
+    private var joyForward = 0.0
+    private var joyTurn = 0.0
+    private var joyLeft = 0.0
+
     /** Advances the simulation by [dt] seconds (public for tests). */
     fun step(dt: Double) {
+        // Joystick: drive and turn for a moment after each command, like skidJoy.
+        if (joyLeft > 0) {
+            joyLeft -= dt
+            yaw = wrap(yaw + joyTurn * TURN_RATE * dt)
+            x += cos(yaw) * joyForward * JOY_SPEED * dt
+            y += sin(yaw) * joyForward * JOY_SPEED * dt
+        }
         if (abs(turnLeft) > 1e-3) {
             val d = turnLeft.coerceIn(-TURN_RATE * dt, TURN_RATE * dt)
             yaw = wrap(yaw + d)
@@ -273,5 +291,7 @@ class SimulatedTemi(
         const val TURN_RATE = 1.6
         const val ARRIVE_M = 0.15
         const val FOV_HALF = 0.7
+        const val JOY_SPEED = 0.7
+        const val JOY_HOLD_S = 0.35
     }
 }

@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MapLens on temi (the kiosk by the elevators) and its staff setup. -->
+<resources>
+  <string name="kiosk_skill">MapLens guide</string>
+
+  <!-- Kiosk -->
+  <string name="kiosk_floor">%1$s · %2$s</string>
+  <string name="kiosk_floor_n">%1$s floor</string>
+  <string name="kiosk_basement">Basement</string>
+  <string name="kiosk_name">temi, %1$s</string>
+  <string name="kiosk_no_floor">This floor\'s map didn\'t load (%1$s)</string>
+  <string name="kiosk_robot_ready">temi ready</string>
+  <string name="kiosk_robot_waiting">Waiting for temi…</string>
+  <string name="kiosk_robot_sim">Simulator: not on temi</string>
+  <plurals name="kiosk_phones">
+    <item quantity="one">%d phone following</item>
+    <item quantity="other">%d phones following</item>
+  </plurals>
+
+  <string name="kiosk_where">Where would you like to go?</string>
+  <string name="kiosk_search_hint">Room number, restroom, exit…</string>
+  <string name="kiosk_quick">Nearby</string>
+  <string name="kiosk_tap_hint">Or tap a room on the map.</string>
+  <string name="kiosk_no_match">No room or place called “%1$s” on this floor.</string>
+  <string name="kiosk_walk">About %1$d m · %2$d min</string>
+  <string name="kiosk_pair_title">Follow along on your phone</string>
+  <string name="kiosk_pair_body">Scan with MapLens to see temi and your route on your phone.</string>
+  <string name="kiosk_pair_offline">temi isn\'t on a network yet, so phones can\'t pair.</string>
+  <string name="kiosk_qr_description">QR code to pair your phone with temi</string>
+
+  <string name="kiosk_room">Room %1$s</string>
+  <string name="kiosk_elevator">Elevator</string>
+  <string name="kiosk_pick_women">Women\'s restroom</string>
+  <string name="kiosk_pick_men">Men\'s restroom</string>
+  <string name="kiosk_pick_accessible">Accessible restroom</string>
+  <string name="kiosk_pick_exit">Exit</string>
+  <string name="kiosk_pick_aed">AED</string>
+  <string name="kiosk_pick_stairs">Stairs</string>
+  <string name="kiosk_kind_room">Room</string>
+  <string name="kiosk_kind_place">Place</string>
+  <string name="kiosk_no_route">There\'s no way to %1$s on temi\'s map.</string>
+  <string name="kiosk_not_aligned">temi\'s map isn\'t lined up with this floor yet. Ask staff to open setup.</string>
+
+  <string name="kiosk_back">Back</string>
+  <string name="kiosk_how_lead">temi walks a few steps ahead and waits if you fall behind.</string>
+  <string name="kiosk_how_doors">temi can\'t open doors: it stops and asks you.</string>
+  <string name="kiosk_how_back">Afterwards temi goes back to the elevators.</string>
+  <string name="kiosk_follow">Follow me</string>
+
+  <string name="kiosk_taking_you">Taking you to</string>
+  <string name="kiosk_follow_me">Follow me, please.</string>
+  <string name="kiosk_to_go">%1$d m to go</string>
+  <string name="kiosk_stop">Stop guiding</string>
+  <string name="kiosk_blocked">I can\'t get through. Follow the map on screen, or tap Stop.</string>
+
+  <string name="kiosk_door_small">A door</string>
+  <string name="kiosk_door_title">Could you open the door for me?</string>
+  <string name="kiosk_door_body">Hold it open until I\'m through, then press the button.</string>
+  <string name="kiosk_door_open">The door is open</string>
+
+  <string name="kiosk_arrived_small">You\'re here</string>
+  <string name="kiosk_here_is">Here is %1$s</string>
+  <string name="kiosk_going_back_in">I\'ll head back to the elevators in %1$d s.</string>
+  <string name="kiosk_done">Done, thanks</string>
+  <string name="kiosk_somewhere_else">Take me somewhere else</string>
+
+  <string name="kiosk_returning_small">On my way</string>
+  <string name="kiosk_returning">Heading back to the elevators</string>
+  <string name="kiosk_wait">Wait, I need help</string>
+  <string name="kiosk_say_home">I\'m heading back to the elevators. Have a nice day!</string>
+
+  <!-- Staff setup -->
+  <string name="setup_title">temi setup</string>
+  <string name="setup_done">Done</string>
+  <string name="setup_robot_none">No robot.</string>
+  <string name="setup_robot_sim">Simulator: this isn\'t temi. Line-up can be tried on a made-up temi map.</string>
+  <string name="setup_robot_temi">temi: %1$s</string>
+  <string name="setup_floor">Floor this temi serves</string>
+  <string name="setup_step_dock">1 · Dock</string>
+  <string name="setup_dock_todo">Tap where temi\'s charging dock is, on the map.</string>
+  <string name="setup_dock_done">Dock marked (the pin).</string>
+  <string name="setup_dock_tap">Tap the dock on the map</string>
+  <string name="setup_dock_set">Dock marked. Leave temi on its dock for the line-up.</string>
+  <string name="setup_step_align">2 · Line up temi\'s map</string>
+  <string name="setup_align_todo">temi must have mapped this floor first (temi Settings → Map). Then MapLens fits temi\'s map onto this one.</string>
+  <string name="setup_align_done">Lined up: %1$d%% of temi\'s corridors on the map, %2$.1f px/m.</string>
+  <string name="setup_align">Line up temi\'s map</string>
+  <string name="setup_align_made_up">Try on a made-up temi map</string>
+  <string name="setup_lining_up">Reading temi\'s map and lining it up…</string>
+  <string name="setup_too_little">temi\'s map has too few corridors. Drive temi along more of this floor, then try again.</string>
+  <string name="setup_not_on_temi">This isn\'t temi.</string>
+  <string name="setup_fit_good">Good fit: %1$d%% of temi\'s corridors lie on the map\'s (%2$.1f px/m, turned %3$d°, %4$.2f m off on average). The teal dots are temi\'s corridors.</string>
+  <string name="setup_fit_poor">Weak fit: only %1$d%% of temi\'s corridors lie on the map\'s (%2$.1f px/m, turned %3$d°, %4$.2f m off). Check the dock pin, or add check points below.</string>
+  <string name="setup_fit_made_up">(Made-up map, built at 94%% of the scale and turned 33°: not saved.)</string>
+  <string name="setup_step_check">3 · Check (optional)</string>
+  <string name="setup_check_todo">Drive temi somewhere you can find on the map, then tap where it is. Two or more check points replace the automatic fit.</string>
+  <plurals name="setup_anchors">
+    <item quantity="one">%d check point</item>
+    <item quantity="other">%d check points</item>
+  </plurals>
+  <string name="setup_check_tap">Tap where temi is now</string>
+  <string name="setup_anchor_one">One check point. Add another, far from it.</string>
+  <string name="setup_anchor_fit">Check points agree within %1$.2f m.</string>
+  <string name="setup_no_pose">temi hasn\'t reported where it is yet.</string>
+  <string name="setup_clear_anchors">Clear check points</string>
+  <string name="setup_step_doors">4 · Doors</string>
+  <string name="setup_doors_none">No corridor doors marked.</string>
+  <string name="setup_door_tap">Tap a corridor door</string>
+  <string name="setup_door_added">Door at %1$s.</string>
+  <string name="setup_clear_doors">Clear doors</string>
+  <string name="setup_step_pace">6 · Pace</string>
+  <string name="setup_lead">%1$.0f m ahead</string>
+  <string name="setup_speed">%1$.1f m/s</string>
+  <string name="setup_return">Home after %1$d s</string>
+  <string name="setup_tap_now">Now tap the map.</string>
+  <!-- Map creation from a developer's phone -->
+  <string name="setup_step_phone">5 · Drive and map from a phone</string>
+  <string name="setup_phone_off">Off. Turn on, then on the phone: Developer → temi map creation → scan this code.</string>
+  <string name="setup_phone_on">On for %1$d more min: a paired phone can drive temi and make its map.</string>
+  <string name="setup_phone_allow">Let a phone drive temi (30 min)</string>
+  <string name="setup_phone_stop">Stop phone driving</string>
+  <string name="dev_not_allowed">temi isn\'t taking phone driving now: on temi, open setup and turn on “Let a phone drive temi”.</string>
+  <string name="dev_busy">temi is guiding someone: driving is off until it\'s back.</string>
+  <string name="dev_new_done">New map started. Drive temi slowly along every corridor.</string>
+  <string name="dev_continue_done">Mapping again: driving adds to the saved map.</string>
+  <string name="dev_save_done">Map saved and locked.</string>
+  <string name="dev_home_done">temi is driving back to its dock.</string>
+  <string name="dev_home_sim">The pretend temi has no dock to drive to.</string>
+  <string name="dev_set_home_done">Home base saved where temi is now.</string>
+  <string name="dev_editor_done">temi\'s map editor is open on temi\'s screen.</string>
+  <string name="dev_sim_only">That needs the real temi.</string>
+  <string name="dev_sim_map">Pretend map</string>
+  <string name="dev_no_permission">temi didn\'t allow it: on temi, allow MapLens to use the map.</string>
+  <string name="dev_too_fast">temi is busy: try again in a few seconds.</string>
+  <string name="dev_failed">temi couldn\'t do that (%1$s).</string>
+</resources>

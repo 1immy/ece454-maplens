@@ -179,6 +179,16 @@ internal class IndoorMapView(context: Context) : View(context) {
             invalidate()
         }
 
+    /**
+     * temi's own map laid over the poster (the kiosk setup's alignment check): its corridor
+     * middles as small translucent dots, so a good fit shows them on the poster's corridors.
+     */
+    var overlay: List<PixelPoint> = emptyList()
+        set(value) {
+            field = value
+            invalidate()
+        }
+
     /** Map bearings of the corridors at START, drawn as tappable arrows around the puck. */
     var facingChoices: List<Double> = emptyList()
         set(value) {
@@ -368,6 +378,7 @@ internal class IndoorMapView(context: Context) : View(context) {
     private val roomFill = fill(HIGHLIGHT)
     private val roomEdge = stroke(PIN_RED, 2f).apply { strokeJoin = Paint.Join.MITER }
     private val checkpointPaint = fill(Color.rgb(239, 108, 0))
+    private val overlayPaint = fill(Color.argb(150, 0, 137, 123))
     private val chipPaint = fill(if (night) Color.rgb(20, 29, 43) else Color.WHITE)
     private val chipArrow = fill(ROUTE_BLUE)
     private val chipLine = stroke(Color.argb(150, 26, 115, 232), 2f)
@@ -622,6 +633,10 @@ internal class IndoorMapView(context: Context) : View(context) {
         canvas.restore()
 
         highlightBox?.let { drawRoomBox(canvas, it) }
+        for (p in overlay) {
+            val (x, y) = screen(p.x, p.y)
+            canvas.drawCircle(x, y, 2.5f * density, overlayPaint)
+        }
         drawRoute(canvas)
         for (truth in checkpoints) {
             val (x, y) = screen(truth.x, truth.y)

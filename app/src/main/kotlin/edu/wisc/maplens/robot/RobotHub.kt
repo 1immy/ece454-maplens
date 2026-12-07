@@ -4,6 +4,7 @@ import android.content.Context
 import edu.wisc.maplens.model.PixelPoint
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -24,6 +25,19 @@ data class TemiSetup(
     val doorNodes: Set<String> = emptySet(),
     val leadMeters: Double = EscortParams().leadMeters,
     val speed: Double = EscortParams().speed,
+    /** Kiosk (MapLens on temi): the building and floor this temi serves. */
+    val buildingId: String = "engineering-hall",
+    val floorId: String = "3",
+    /** Kiosk: where temi's charging dock is on the MapLens map, px. */
+    val dock: PixelPoint? = null,
+    /** Kiosk: temi's map fitted onto the MapLens map ([AutoAlign]), if done. */
+    val fitted: MapAlignment? = null,
+    /** How well [fitted] fits: share of temi's corridor points on a MapLens corridor. */
+    val fittedInliers: Double? = null,
+    /** Kiosk: seconds at the room before temi goes back to its dock on its own. */
+    val returnSeconds: Int = 20,
+    /** How temi's map grid rows run, as the line-up found ([OccupancyGrid.rowsUp]). */
+    val gridRowsUp: Boolean = true,
 )
 
 /**
@@ -72,7 +86,6 @@ object RobotHub {
      * [pxPerMeter] sizes the simulator's made-up map.
      */
     fun connect(start: PixelPoint, pxPerMeter: Double) {
-        disconnect()
         val next: RobotLink = if (setup.simulator) {
             SimulatedTemi(
                 MapAlignment.simulated(pxPerMeter),
@@ -83,6 +96,12 @@ object RobotHub {
         } else {
             TcpRobotLink(setup.host, setup.port)
         }
+        attach(next)
+    }
+
+    /** Uses [next] as the robot (the kiosk passes temi's own SDK, running on temi itself). */
+    fun attach(next: RobotLink) {
+        disconnect()
         next.onEvent = { e ->
             when (e) {
                 is RobotEvent.Pose -> pose = e
@@ -112,9 +131,16 @@ object RobotHub {
         link?.send(command)
     }
 
-    /** How temi's frame maps onto the MapLens map: made up for the simulator, else fitted. */
-    fun alignment(pxPerMeter: Double): MapAlignment? =
-        if (setup.simulator) MapAlignment.simulated(pxPerMeter) else MapAlignment.fit(setup.anchors)
+    /**
+     * How temi's frame maps onto the MapLens map: made up for the simulator; else from two or
+     * more hand-placed anchors when there are any (they win: someone checked them on site);
+     * else the automatic fit of temi's own map ([AutoAlign]).
+     */
+    fun alignment(pxPerMeter: Double): MapAlignment? = when {
+        setup.simulator -> MapAlignment.simulated(pxPerMeter)
+        setup.anchors.size >= 2 -> MapAlignment.fit(setup.anchors)
+        else -> setup.fitted
+    }
 
     fun update(context: Context, change: (TemiSetup) -> TemiSetup) {
         setup = change(setup)
@@ -137,6 +163,27 @@ object RobotHub {
         put("leadMeters", s.leadMeters)
         put("speed", s.speed)
         put("doorNodes", buildJsonArray { s.doorNodes.sorted().forEach { add(JsonPrimitive(it)) } })
+        put("buildingId", s.buildingId)
+        put("floorId", s.floorId)
+        put("returnSeconds", s.returnSeconds)
+        s.dock?.let {
+            put("dockX", it.x)
+            put("dockY", it.y)
+        }
+        s.fitted?.let { f ->
+            put(
+                "fitted",
+                buildJsonObject {
+                    put("a", f.a)
+                    put("b", f.b)
+                    put("tx", f.tx)
+                    put("ty", f.ty)
+                    put("rmsPx", f.rmsPx)
+                },
+            )
+        }
+        s.fittedInliers?.let { put("fittedInliers", it) }
+        put("gridRowsUp", s.gridRowsUp)
         put(
             "anchors",
             buildJsonArray {
@@ -177,6 +224,16 @@ object RobotHub {
                 ?.map { it.jsonPrimitive.content }?.toSet().orEmpty(),
             leadMeters = num("leadMeters") ?: defaults.leadMeters,
             speed = num("speed") ?: defaults.speed,
+            buildingId = str("buildingId") ?: defaults.buildingId,
+            floorId = str("floorId") ?: defaults.floorId,
+            dock = num("dockX")?.let { x -> num("dockY")?.let { y -> PixelPoint(x, y) } },
+            fitted = (o["fitted"] as? JsonObject)?.let { f ->
+                fun n(k: String) = f[k]!!.jsonPrimitive.double
+                MapAlignment.of(n("a"), n("b"), n("tx"), n("ty"), n("rmsPx"))
+            },
+            fittedInliers = num("fittedInliers"),
+            returnSeconds = str("returnSeconds")?.toIntOrNull() ?: defaults.returnSeconds,
+            gridRowsUp = str("gridRowsUp")?.toBooleanStrictOrNull() ?: defaults.gridRowsUp,
         )
     }
 
