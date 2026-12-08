@@ -61,7 +61,7 @@ class TemiGuide(
     private val onEvent: (RobotEvent) -> Unit = { e ->
         when (e) {
             is RobotEvent.Pose -> {
-                listener.onRobot(alignment.toMap(e.x, e.y), alignment.toMapBearing(e.yaw))
+                listener.onRobot(alignment.toMap(e.x, e.y), alignment.toMapBearing(e.yaw, e.x, e.y))
             }
             is RobotEvent.GoToStatus -> pendingStatus = e.status
             is RobotEvent.Detection -> detected = if (e.detected) e.distance else null
@@ -155,8 +155,10 @@ class TemiGuide(
                 }
                 EscortAction.Stop -> RobotHub.send(RobotCommand.Stop)
                 is EscortAction.Face -> {
-                    val yaw = pose?.yaw ?: continue
-                    val turn = wrap(alignment.toRobotYaw(a.bearing) - yaw)
+                    val p = pose ?: continue
+                    val yaw = p.yaw
+                    val near = alignment.toMap(p.x, p.y)
+                    val turn = wrap(alignment.toRobotYaw(a.bearing, near) - yaw)
                     val degrees = Math.toDegrees(turn).roundToInt()
                     if (kotlin.math.abs(degrees) >= MIN_TURN_DEG) {
                         RobotHub.send(RobotCommand.TurnBy(degrees))

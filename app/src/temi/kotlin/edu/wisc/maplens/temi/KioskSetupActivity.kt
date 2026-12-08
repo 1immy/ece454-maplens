@@ -168,6 +168,52 @@ class KioskSetupActivity : Activity() {
 
     // ---- Line up ----
 
+    /**
+     * Debug builds: temi's map and saved locations to app storage, for fitting by hand on a
+     * laptop (`adb shell run-as edu.wisc.maplens.temi cat files/temi-map.json`).
+     */
+    private fun dumpForDebug(temi: TemiMap) {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) {
+            return
+        }
+        val g = temi.grid
+        val bytes = ByteArray(g.cells.size) { i ->
+            val v = g.cells[i]
+            (if (v < 0) 255 else v.coerceIn(0, 100)).toByte()
+        }
+        java.io.File(filesDir, "temi-map.bin").writeBytes(bytes)
+        val pose = RobotHub.pose
+        val json = kotlinx.serialization.json.buildJsonObject {
+            put("name", kotlinx.serialization.json.JsonPrimitive(temi.name))
+            put("width", kotlinx.serialization.json.JsonPrimitive(g.width))
+            put("height", kotlinx.serialization.json.JsonPrimitive(g.height))
+            put("resolution", kotlinx.serialization.json.JsonPrimitive(g.resolution))
+            put("originX", kotlinx.serialization.json.JsonPrimitive(g.originX))
+            put("originY", kotlinx.serialization.json.JsonPrimitive(g.originY))
+            pose?.let {
+                put("poseX", kotlinx.serialization.json.JsonPrimitive(it.x))
+                put("poseY", kotlinx.serialization.json.JsonPrimitive(it.y))
+            }
+            put(
+                "locations",
+                kotlinx.serialization.json.buildJsonObject {
+                    temi.locations.forEach { (k, v) ->
+                        put(
+                            k,
+                            kotlinx.serialization.json.JsonArray(
+                                listOf(
+                                    kotlinx.serialization.json.JsonPrimitive(v.first),
+                                    kotlinx.serialization.json.JsonPrimitive(v.second),
+                                ),
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+        java.io.File(filesDir, "temi-map.json").writeText(json.toString())
+    }
+
     private fun lineUp(synthetic: Boolean) {
         val g = graph ?: return
         if (busy) return
@@ -183,6 +229,7 @@ class KioskSetupActivity : Activity() {
                 } else {
                     val link = checkNotNull(sdk) { getString(R.string.setup_not_on_temi) }
                     val temi = link.readMap().getOrThrow()
+                    runCatching { dumpForDebug(temi) }
                     // temi's dock: its saved home base, else where it stands (docked for setup).
                     val pose = RobotHub.pose
                     temi.grid to (temi.homeBase ?: pose?.let { it.x to it.y })
