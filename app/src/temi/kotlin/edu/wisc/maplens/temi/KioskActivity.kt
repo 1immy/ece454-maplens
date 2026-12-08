@@ -112,6 +112,7 @@ class KioskActivity : Activity() {
     private var temiGuide: TemiGuide? = null
     private var cueText: String? = null
     private var robotAt: PixelPoint? = null
+    private var robotBearing: Double? = null
     private var idleAwaySince: Double? = null
     private var query = ""
     private var server: KioskServer? = null
@@ -139,6 +140,9 @@ class KioskActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (isDebuggable()) {
+            registerReceiver(debugReceiver, android.content.IntentFilter(DEBUG_ACTION))
+        }
         RobotHub.load(this)
         kioskFlow = KioskFlow(returnSeconds = RobotHub.setup.returnSeconds.toDouble())
         setContentView(layout())
@@ -160,7 +164,22 @@ class KioskActivity : Activity() {
         render()
     }
 
+    /** Debug builds: `adb shell am broadcast -a edu.wisc.maplens.temi.DEBUG --es do where`. */
+    private val debugReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+            val link = sdk ?: return
+            when (intent.getStringExtra("do")) {
+                "repose" -> link.reposeAt(
+                    intent.getFloatExtra("x", 0f).toDouble(),
+                    intent.getFloatExtra("y", 0f).toDouble(),
+                )
+                else -> link.logPosition()
+            }
+        }
+    }
+
     override fun onDestroy() {
+        if (isDebuggable()) runCatching { unregisterReceiver(debugReceiver) }
         super.onDestroy()
         main.removeCallbacksAndMessages(null)
         temiGuide?.stop()
@@ -274,7 +293,12 @@ class KioskActivity : Activity() {
     private val onRobotEvent: (RobotEvent) -> Unit = { e ->
         when (e) {
             is RobotEvent.Pose -> {
-                alignment?.let { a -> placeRobot(a.toMap(e.x, e.y), a.toMapBearing(e.yaw)) }
+                alignment?.let { a ->
+                    placeRobot(
+                        a.toMap(e.x, e.y),
+                        a.toMapBearing(e.yaw, e.x, e.y)
+                    )
+                }
                 mapping.onPose(e, if (simulated) robotAt else null)
             }
             is RobotEvent.GoToStatus -> if (flow.phase == KioskPhase.RETURNING) {
@@ -349,6 +373,7 @@ class KioskActivity : Activity() {
     private fun placeRobot(at: PixelPoint?, bearing: Double? = null) {
         at ?: return
         robotAt = at
+        robotBearing = bearing
         map.robot = at
         map.robotBearing = bearing
         val g = temiGuide
@@ -366,7 +391,14 @@ class KioskActivity : Activity() {
     private fun startServer() {
         server = KioskServer(
             deliver = { main.post(it) },
-            greeting = { listOfNotNull(kioskHello(), status()) },
+            // Where temi is too, so a phone that just scanned the QR starts its dot beside it.
+            greeting = {
+                listOfNotNull(
+                    kioskHello(),
+                    status(),
+                    robotAt?.let { KioskMessage.Robot(it, robotBearing ?: 0.0) },
+                )
+            },
             onMessage = ::onPhone,
             onClients = { n ->
                 phones = n
@@ -546,7 +578,9 @@ class KioskActivity : Activity() {
                 renderCountdown()
             }
             // Left standing somewhere after "Wait, I need help": back to the dock after a while.
-            val away = flow.phase == KioskPhase.IDLE && isAwayFromDock()
+            // Never while a new map is being made (temi follows or is driven far from the dock).
+            val away = flow.phase == KioskPhase.IDLE && isAwayFromDock() &&
+                sdk?.mapLocked != false
             if (!away) {
                 idleAwaySince = null
             } else if (idleAwaySince == null) {
@@ -1256,8 +1290,12 @@ class KioskActivity : Activity() {
         const val SDK_WAIT_MS = 3_000L
         const val TICK_MS = 500L
         const val RETRY_MS = 4_000L
+        const val DEBUG_ACTION = "edu.wisc.maplens.temi.DEBUG"
         const val ROBOT_SEND_MS = 250L
         const val AWAY_M = 3.0
         const val AWAY_IDLE_S = 60.0
     }
 }
+
+private fun android.content.Context.isDebuggable(): Boolean =
+    applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0

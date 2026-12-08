@@ -36,6 +36,8 @@ data class EscortParams(
     val pocketLegMeters: Double = 8.0,
     /** Pocket: someone detected this close behind (in front of temi's camera) has caught up. */
     val meetMeters: Double = 2.0,
+    /** Pocket: if temi's camera sees no one for this long, go on anyway (it never stalls). */
+    val meetTimeoutSeconds: Double = 8.0,
     /** temi counts as arrived this close to the end of the route. */
     val arriveMeters: Double = 1.0,
     /** A new go-to only when the target moved at least this much (spares the robot). */
@@ -125,6 +127,7 @@ class EscortController(
         doorsAlongPx.filter { it > 0 && it < path.lengthPx }.sorted().toMutableList()
     private var lastTarget: Double? = null
     private var legEnd: Double? = null
+    private var meetingSince: Double? = null
     private var blockedAt = 0.0
     private var retries = 0
     private var everStepped = false
@@ -247,7 +250,10 @@ class EscortController(
     ): List<EscortAction> {
         if (state == EscortState.MEETING) {
             val near = input.detectedMeters
-            if (near == null || near > params.meetMeters) return out
+            val since = meetingSince ?: input.now.also { meetingSince = it }
+            val seen = near != null && near <= params.meetMeters
+            if (!seen && input.now - since < params.meetTimeoutSeconds) return out
+            meetingSince = null
             state = EscortState.LEADING
             out += EscortAction.Detection(false)
             out += EscortAction.Say(EscortCue.CONTINUE)
@@ -269,6 +275,7 @@ class EscortController(
             (input.goStatus == GoStatus.COMPLETE && robotS >= end - 2 * LEG_SLACK_M * m)
         if (reached && end < path.lengthPx - params.arriveMeters * m) {
             state = EscortState.MEETING
+            meetingSince = input.now
             legEnd = null
             lastTarget = null
             // The walker is behind: turn round so temi's camera can see them catch up.
