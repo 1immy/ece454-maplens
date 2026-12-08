@@ -71,6 +71,7 @@ import edu.wisc.maplens.model.ConfidenceCheck
 import edu.wisc.maplens.model.ConfidenceLevel
 import edu.wisc.maplens.model.ConfidenceState
 import edu.wisc.maplens.model.FloorGraph
+import edu.wisc.maplens.model.NodeType
 import edu.wisc.maplens.model.PixelPoint
 import edu.wisc.maplens.model.PoseEstimate
 import edu.wisc.maplens.model.RecoveryAction
@@ -115,6 +116,7 @@ import edu.wisc.maplens.robot.EscortCue
 import edu.wisc.maplens.robot.EscortState
 import edu.wisc.maplens.robot.KioskMessage
 import edu.wisc.maplens.robot.KioskPhase
+import edu.wisc.maplens.robot.PairCode
 import edu.wisc.maplens.robot.RobotHub
 import edu.wisc.maplens.robot.TemiGuide
 import edu.wisc.maplens.robot.TemiPairing
@@ -4758,6 +4760,39 @@ class IndoorNavActivity : ComponentActivity() {
             .show()
     }
 
+    /** The pairing whose walk already starts next to temi (once per scan). */
+    private var temiStartFor: PairCode? = null
+
+    /**
+     * Just scanned temi's QR: the visitor stands beside it, so walks start from the corridor
+     * point nearest temi, not from wherever the dot was. Once per pairing, and never mid-walk.
+     */
+    private fun startNextToTemi() {
+        val code = TemiPairing.code ?: return
+        if (temiStartFor == code) return
+        val at = TemiPairing.robot?.at ?: return
+        if (screen != Screen.BROWSE && screen != Screen.PLACE) return
+        val base = baseGraph ?: return
+        val node = base.nodes.values
+            .filter { it.type in CORRIDOR_POINTS }
+            .minByOrNull { it.position.distanceTo(at) } ?: return
+        temiStartFor = code
+        if (node.position.distanceTo(at) > MAX_TEMI_START_M * stepK / stride) return
+        origin = null
+        val g = base.startingAt(node.id)
+        graph = g
+        walkPx = distancesFrom(g, places)
+        routeFrom.setText(R.string.in_next_to_temi)
+        val kinds = search?.available().orEmpty()
+        featureChips.forEach { (kind, view) -> view.visibility = shown(chipFor(kind, kinds)) }
+        map.setPuck(node.position, durationMs = 500)
+        prefs.edit().remove(originKey()).apply()
+        awayAt = null
+        if (screen == Screen.BROWSE) renderBrowseSheet()
+        map.focus(node.position)
+        showSnack(getString(R.string.in_origin_set, getString(R.string.in_next_to_temi_short)))
+    }
+
     /** True when the paired temi serves the floor on screen. */
     private fun temiHere(): Boolean {
         val k = TemiPairing.kiosk ?: return false
@@ -4799,6 +4834,7 @@ class IndoorNavActivity : ComponentActivity() {
         if (!::temiCard.isInitialized) return
         val code = TemiPairing.code
         val here = temiHere()
+        if (here) startNextToTemi()
         // The phone's own temi escort (dev screen) draws temi itself.
         if (temi == null) {
             val r = TemiPairing.robot.takeIf { here }
@@ -4808,6 +4844,7 @@ class IndoorNavActivity : ComponentActivity() {
         val browsing = screen == Screen.BROWSE || screen == Screen.PLACE
         temiCard.visibility = shown(code != null && browsing)
         if (code == null) {
+            temiStartFor = null
             clearTemiRoute()
             return
         }
@@ -4910,6 +4947,10 @@ class IndoorNavActivity : ComponentActivity() {
     }
 
     companion object {
+        /** temi farther than this from any corridor point: leave the start where it was. */
+        private const val MAX_TEMI_START_M = 8.0
+        private val CORRIDOR_POINTS = setOf(NodeType.JUNCTION, NodeType.START, NodeType.DEAD_END)
+
         /** Id of a [SavedMap] to navigate on; without it the bundled EH3 map opens. */
         const val EXTRA_MAP_ID = "edu.wisc.maplens.MAP_ID"
 

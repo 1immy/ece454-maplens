@@ -43,6 +43,9 @@ class KioskMapping(
     private var lastNoticeMs = 0L
     private var lastMapMs = 0L
     private var lastPoseMs = 0L
+
+    /** When the phone last drove temi: reading temi's map then stalls the robot, so wait. */
+    private var lastJoyMs = 0L
     private var reading = false
     private val visited = mutableListOf<PixelPoint>()
 
@@ -54,7 +57,15 @@ class KioskMapping(
             is KioskMessage.Joy -> {
                 if (!allowed()) return
                 if (busy()) return refuse(context.getString(R.string.dev_busy))
-                RobotHub.send(RobotCommand.Joy(m.forward, m.turn))
+                if (m.forward == 0.0 && m.turn == 0.0) {
+                    // Let go: stop now rather than coast out the last joystick command.
+                    lastJoyMs = 0L
+                    lastMapMs = SystemClock.uptimeMillis() - MAP_MS + AFTER_DRIVE_MS
+                    RobotHub.send(RobotCommand.Stop)
+                } else {
+                    lastJoyMs = SystemClock.uptimeMillis()
+                    RobotHub.send(RobotCommand.Joy(m.forward, m.turn))
+                }
             }
             is KioskMessage.Mapping -> if (allowed()) act(m.action, m.name)
             else -> Unit
@@ -76,6 +87,8 @@ class KioskMapping(
         if (phones == 0 || !KioskDev.allowed || reading) return
         val now = SystemClock.uptimeMillis()
         if (now - lastMapMs < MAP_MS) return
+        // getMapData is heavy on temi (the whole grid through its service): never mid-drive.
+        if (now - lastJoyMs < DRIVING_MS) return
         lastMapMs = now
         reading = true
         work.execute {
@@ -175,8 +188,14 @@ class KioskMapping(
     private fun notice(text: String, ok: Boolean) = send(KioskMessage.Notice(text, ok))
 
     companion object {
-        private const val MAP_MS = 3_000L
-        private const val POSE_MS = 250L
+        private const val MAP_MS = 5_000L
+
+        /** Joystick within this long counts as still driving. */
+        private const val DRIVING_MS = 1_500L
+
+        /** After letting go, the map follows this soon. */
+        private const val AFTER_DRIVE_MS = 1_000L
+        private const val POSE_MS = 150L
         private const val NOTICE_MS = 2_000L
         private const val SIM_REACH_M = 9.0
         private const val VISIT_STEP_PX = 10.0

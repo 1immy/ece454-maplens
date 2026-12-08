@@ -25,6 +25,7 @@ import android.widget.TextView
 import edu.wisc.maplens.robot.KioskMessage
 import edu.wisc.maplens.robot.MapAction
 import edu.wisc.maplens.robot.TemiPairing
+import java.util.concurrent.Executors
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
@@ -34,7 +35,7 @@ import kotlin.math.sin
 /**
  * Developer → temi map creation: make temi's own map of a floor from a phone. Pair with temi
  * (scan the code on temi's setup screen, where staff turn on "Let a phone drive temi"), then
- * drive temi with the joystick while its map grows on screen, and save it.
+ * drive temi with the arrow pad while its map grows on screen, and save it.
  *
  * temi can't use the poster as its map: its lidar needs a map it made itself, once per floor.
  * Afterwards temi's setup lines that map up with the poster ("Line up temi's map").
@@ -47,6 +48,7 @@ class TemiMappingActivity : Activity() {
     private lateinit var mapCaption: TextView
     private lateinit var notice: TextView
     private var shownPng: String? = null
+    private val decoder = Executors.newSingleThreadExecutor()
 
     private val listener = object : TemiPairing.Listener {
         override fun onTemi() = render()
@@ -99,7 +101,7 @@ class TemiMappingActivity : Activity() {
             contentDescription = getString(R.string.tm_back)
             setOnClickListener { finish() }
         }
-        val pad = JoystickView(this) { forward, turn -> joy.set(forward, turn) }
+        val pad = DrivePadView(this) { forward, turn -> joy.set(forward, turn) }
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(action(R.string.tm_new, ButtonStyle.SECONDARY, ::confirmNew), row())
@@ -213,10 +215,14 @@ class TemiMappingActivity : Activity() {
         }
         pairButton.text = getString(if (code == null) R.string.tm_scan else R.string.tm_unpair)
         val map = TemiPairing.map
-        if (map != null && map.png != shownPng) {
+        if (map != null && map.png !== shownPng) {
+            // Decode off the main thread so the pad and temi's arrow stay smooth.
             shownPng = map.png
-            val bytes = Base64.decode(map.png, Base64.DEFAULT)
-            mapView.setMap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size), map)
+            decoder.execute {
+                val bytes = Base64.decode(map.png, Base64.DEFAULT)
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                main.post { if (shownPng === map.png) mapView.setMap(bitmap, map) }
+            }
         }
         mapView.pose = TemiPairing.temiPose
         mapCaption.visibility = if (map != null) View.VISIBLE else View.GONE
@@ -279,7 +285,7 @@ class TemiMappingActivity : Activity() {
         android.widget.Toast.LENGTH_SHORT
     ).show()
 
-    /** Sends the held stick about ten times a second; temi stops on its own when they stop. */
+    /** Sends the held keys ten times a second; letting go sends one stop right away. */
     private val joy = object : Runnable {
         private var forward = 0.0
         private var turn = 0.0
@@ -289,10 +295,12 @@ class TemiMappingActivity : Activity() {
             forward = f
             turn = t
             val held = hypot(f, t) > DEAD_ZONE
-            if (held && !running) {
+            if (held) {
+                // Send a change at once instead of on the next tick.
                 running = true
+                main.removeCallbacks(this)
                 main.post(this)
-            } else if (!held && running) {
+            } else if (running) {
                 stop()
             }
         }
@@ -384,62 +392,131 @@ internal class TemiGridView(context: Context) : View(context) {
 }
 
 /**
- * A thumb stick: drag from the middle; up is forward, left turns left. [onMove] gets forward
- * and turn from -1 to 1, and zeros when let go.
+ * Hold-to-drive arrow pad: up drives forward, down backs up, left and right turn on the spot.
+ * Two fingers combine (up + left curves left). [onMove] gets forward and turn from -1 to 1,
+ * and zeros when every finger is lifted.
  */
-internal class JoystickView(
+internal class DrivePadView(
     context: Context,
     private val onMove: (forward: Double, turn: Double) -> Unit,
 ) : View(context) {
-    private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.SURFACE_RAISED }
+    private enum class Key { UP, DOWN, LEFT, RIGHT }
+
+    private val idle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.SURFACE_RAISED }
+    private val held = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT }
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Ui.BORDER
         style = Paint.Style.STROKE
         strokeWidth = 2 * resources.displayMetrics.density
     }
-    private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.ACCENT }
-    private var dx = 0f
-    private var dy = 0f
+    private val arrowIdle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ui.INK }
+    private val arrowHeld = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val pressed = mutableSetOf<Key>()
+    private val path = Path()
 
     init {
         contentDescription = context.getString(R.string.tm_joystick)
         isClickable = true
     }
 
+    /** The key's square: a plus of three-by-three cells, the middle one empty. */
+    private fun cell(k: Key): android.graphics.RectF {
+        val c = min(width, height) / 3f
+        val ox = (width - 3 * c) / 2
+        val oy = (height - 3 * c) / 2
+        val (col, row) = when (k) {
+            Key.UP -> 1 to 0
+            Key.DOWN -> 1 to 2
+            Key.LEFT -> 0 to 1
+            Key.RIGHT -> 2 to 1
+        }
+        val gap = c * 0.06f
+        return android.graphics.RectF(
+            ox + col * c + gap,
+            oy + row * c + gap,
+            ox + (col + 1) * c - gap,
+            oy + (row + 1) * c - gap,
+        )
+    }
+
     override fun onDraw(canvas: Canvas) {
-        val cx = width / 2f
-        val cy = height / 2f
-        val r = min(cx, cy) - edge.strokeWidth
-        canvas.drawCircle(cx, cy, r, base)
-        canvas.drawCircle(cx, cy, r, edge)
-        canvas.drawCircle(cx + dx, cy + dy, r * 0.38f, thumb)
+        for (k in Key.values()) {
+            val r = cell(k)
+            val radius = r.width() * 0.22f
+            val on = k in pressed
+            canvas.drawRoundRect(r, radius, radius, if (on) held else idle)
+            if (!on) canvas.drawRoundRect(r, radius, radius, edge)
+            val s = r.width() * 0.2f
+            val cx = r.centerX()
+            val cy = r.centerY()
+            path.reset()
+            when (k) {
+                Key.UP -> {
+                    path.moveTo(cx, cy - s)
+                    path.lineTo(cx + s, cy + s * 0.7f)
+                    path.lineTo(cx - s, cy + s * 0.7f)
+                }
+                Key.DOWN -> {
+                    path.moveTo(cx, cy + s)
+                    path.lineTo(cx + s, cy - s * 0.7f)
+                    path.lineTo(cx - s, cy - s * 0.7f)
+                }
+                Key.LEFT -> {
+                    path.moveTo(cx - s, cy)
+                    path.lineTo(cx + s * 0.7f, cy - s)
+                    path.lineTo(cx + s * 0.7f, cy + s)
+                }
+                Key.RIGHT -> {
+                    path.moveTo(cx + s, cy)
+                    path.lineTo(cx - s * 0.7f, cy - s)
+                    path.lineTo(cx - s * 0.7f, cy + s)
+                }
+            }
+            path.close()
+            canvas.drawPath(path, if (on) arrowHeld else arrowIdle)
+        }
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        val cx = width / 2f
-        val cy = height / 2f
-        val r = min(cx, cy) * 0.62f
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                parent?.requestDisallowInterceptTouchEvent(true)
-                var x = e.x - cx
-                var y = e.y - cy
-                val d = hypot(x, y)
-                if (d > r) {
-                    x *= r / d
-                    y *= r / d
-                }
-                dx = x
-                dy = y
-                onMove((-y / r).toDouble(), (-x / r).toDouble())
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                dx = 0f
-                dy = 0f
-                onMove(0.0, 0.0)
+        parent?.requestDisallowInterceptTouchEvent(true)
+        val before = pressed.toSet()
+        pressed.clear()
+        val lifted = when (e.actionMasked) {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> -1
+            MotionEvent.ACTION_POINTER_UP -> e.actionIndex
+            else -> null
+        }
+        if (lifted != -1) {
+            for (i in 0 until e.pointerCount) {
+                if (i == lifted) continue
+                Key.values().firstOrNull { cell(it).contains(e.getX(i), e.getY(i)) }
+                    ?.let { pressed += it }
             }
         }
-        invalidate()
+        if (pressed != before) {
+            if (pressed.isNotEmpty() && before.isEmpty()) {
+                performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+            }
+            val forward = when {
+                Key.UP in pressed -> FORWARD
+                Key.DOWN in pressed -> -BACK
+                else -> 0.0
+            }
+            val turn = when {
+                Key.LEFT in pressed -> TURN
+                Key.RIGHT in pressed -> -TURN
+                else -> 0.0
+            }
+            onMove(forward, turn)
+            invalidate()
+        }
         return true
+    }
+
+    private companion object {
+        /** skidJoy fractions of temi's top speed: slow enough to map well and stop short. */
+        const val FORWARD = 0.6
+        const val BACK = 0.4
+        const val TURN = 0.6
     }
 }
