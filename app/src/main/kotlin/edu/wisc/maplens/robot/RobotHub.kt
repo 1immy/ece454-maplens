@@ -179,6 +179,33 @@ object RobotHub {
                     put("tx", f.tx)
                     put("ty", f.ty)
                     put("rmsPx", f.rmsPx)
+                    if (f.parts.isNotEmpty()) {
+                        put(
+                            "parts",
+                            buildJsonArray {
+                                f.parts.forEach { part ->
+                                    add(
+                                        buildJsonObject {
+                                            put("a", part.a)
+                                            put("b", part.b)
+                                            put("tx", part.tx)
+                                            put("ty", part.ty)
+                                            put(
+                                                "points",
+                                                buildJsonArray {
+                                                    part.robotPoints.forEach {
+                                                        add(
+                                                            JsonPrimitive(it)
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
                 },
             )
         }
@@ -229,7 +256,22 @@ object RobotHub {
             dock = num("dockX")?.let { x -> num("dockY")?.let { y -> PixelPoint(x, y) } },
             fitted = (o["fitted"] as? JsonObject)?.let { f ->
                 fun n(k: String) = f[k]!!.jsonPrimitive.double
-                MapAlignment.of(n("a"), n("b"), n("tx"), n("ty"), n("rmsPx"))
+                val parts = (f["parts"] as? JsonArray)?.map { e ->
+                    val o2 = e.jsonObject
+                    fun m(k: String) = o2[k]!!.jsonPrimitive.double
+                    MapAlignment.Part(
+                        m("a"),
+                        m("b"),
+                        m("tx"),
+                        m("ty"),
+                        (o2["points"] as JsonArray).map { it.jsonPrimitive.double }.toDoubleArray(),
+                    )
+                }.orEmpty()
+                if (parts.isNotEmpty()) {
+                    MapAlignment.ofParts(parts, n("rmsPx"))
+                } else {
+                    MapAlignment.of(n("a"), n("b"), n("tx"), n("ty"), n("rmsPx"))
+                }
             },
             fittedInliers = num("fittedInliers"),
             returnSeconds = str("returnSeconds")?.toIntOrNull() ?: defaults.returnSeconds,

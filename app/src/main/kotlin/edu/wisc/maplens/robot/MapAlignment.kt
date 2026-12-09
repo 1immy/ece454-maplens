@@ -29,31 +29,85 @@ class MapAlignment private constructor(
     val ty: Double,
     /** Root-mean-square misfit of the anchors, map px. */
     val rmsPx: Double,
+    /**
+     * Parts of temi's map that need their own transform: temi restarted while mapping and
+     * carried on turned and shifted. Each covers the temi points listed with it; a point uses
+     * the part whose points are nearest. Empty: [a], [b], [tx], [ty] hold everywhere.
+     */
+    val parts: List<Part> = emptyList(),
 ) {
+    /** One piece of a [MapAlignment]: its transform and sample points of temi's map it covers. */
+    class Part(
+        val a: Double,
+        val b: Double,
+        val tx: Double,
+        val ty: Double,
+        /** temi metres, x0, y0, x1, y1, … (a point every metre or two is plenty). */
+        val robotPoints: DoubleArray,
+    ) {
+        internal val mapPoints: DoubleArray by lazy {
+            DoubleArray(robotPoints.size).also { out ->
+                for (i in robotPoints.indices step 2) {
+                    val x = robotPoints[i]
+                    val y = robotPoints[i + 1]
+                    out[i] = a * x + b * y + tx
+                    out[i + 1] = b * x - a * y + ty
+                }
+            }
+        }
+    }
+
     /** Map pixels per robot metre. */
     val scale: Double get() = hypot(a, b)
 
+    private fun nearest(points: (Part) -> DoubleArray, x: Double, y: Double): Part? {
+        if (parts.size < 2) return parts.firstOrNull()
+        return parts.minByOrNull { part ->
+            val v = points(part)
+            var best = Double.MAX_VALUE
+            for (i in v.indices step 2) {
+                val dx = v[i] - x
+                val dy = v[i + 1] - y
+                val d = dx * dx + dy * dy
+                if (d < best) best = d
+            }
+            // Map points are in px: compare like with like by putting both in metres.
+            if (points === MAP_POINTS) best / (part.a * part.a + part.b * part.b) else best
+        }
+    }
+
+    /** The transform at temi's ([x], [y]) or at map point [p]. */
+    private fun at(x: Double, y: Double) = nearest(ROBOT_POINTS, x, y)
+    private fun at(p: PixelPoint) = nearest(MAP_POINTS, p.x, p.y)
+
     /** temi metres → MapLens pixels. With q = (x, −y): p = R·s·q + t. */
-    fun toMap(x: Double, y: Double): PixelPoint =
-        PixelPoint(a * x + b * y + tx, b * x - a * y + ty)
+    fun toMap(x: Double, y: Double): PixelPoint {
+        val k = at(x, y)
+        return if (k != null) toMap(k.a, k.b, k.tx, k.ty, x, y) else toMap(a, b, tx, ty, x, y)
+    }
 
     /** MapLens pixels → temi metres. */
     fun toRobot(p: PixelPoint): Pair<Double, Double> {
-        val dx = p.x - tx
-        val dy = p.y - ty
-        val n = a * a + b * b
-        return Pair((a * dx + b * dy) / n, (b * dx - a * dy) / n)
+        val k = at(p)
+        return if (k != null) toRobot(k.a, k.b, k.tx, k.ty, p) else toRobot(a, b, tx, ty, p)
     }
 
-    /** temi yaw (counter-clockwise, radians) → MapLens bearing (clockwise from map +x). */
-    fun toMapBearing(
-        yaw: Double
-    ): Double = atan2(b * cos(yaw) - a * sin(yaw), a * cos(yaw) + b * sin(yaw))
+    /**
+     * temi yaw (counter-clockwise, radians) → MapLens bearing (clockwise from map +x), for
+     * temi at ([x], [y]) when the map has [parts].
+     */
+    fun toMapBearing(yaw: Double, x: Double? = null, y: Double? = null): Double {
+        val k = if (x != null && y != null) at(x, y) else parts.firstOrNull()
+        val ka = k?.a ?: a
+        val kb = k?.b ?: b
+        return atan2(kb * cos(yaw) - ka * sin(yaw), ka * cos(yaw) + kb * sin(yaw))
+    }
 
-    /** MapLens bearing → temi yaw. */
-    fun toRobotYaw(bearing: Double): Double {
-        val (x0, y0) = toRobot(PixelPoint(tx, ty))
-        val (x1, y1) = toRobot(PixelPoint(tx + cos(bearing), ty + sin(bearing)))
+    /** MapLens bearing → temi yaw, near map point [near] when the map has [parts]. */
+    fun toRobotYaw(bearing: Double, near: PixelPoint? = null): Double {
+        val o = near ?: PixelPoint(tx, ty)
+        val (x0, y0) = toRobot(o)
+        val (x1, y1) = toRobot(PixelPoint(o.x + cos(bearing), o.y + sin(bearing)))
         return atan2(y1 - y0, x1 - x0)
     }
 
@@ -109,6 +163,33 @@ class MapAlignment private constructor(
         fun of(a: Double, b: Double, tx: Double, ty: Double, rmsPx: Double = 0.0): MapAlignment {
             require(a * a + b * b > 1e-12) { "zero scale" }
             return MapAlignment(a, b, tx, ty, rmsPx)
+        }
+
+        /** Several [parts], each with its own transform; the first also stands for the whole. */
+        fun ofParts(parts: List<Part>, rmsPx: Double = 0.0): MapAlignment {
+            require(parts.isNotEmpty()) { "no parts" }
+            val p = parts.first()
+            require(parts.all { it.a * it.a + it.b * it.b > 1e-12 }) { "zero scale" }
+            return MapAlignment(p.a, p.b, p.tx, p.ty, rmsPx, parts)
+        }
+
+        private val ROBOT_POINTS: (Part) -> DoubleArray = { it.robotPoints }
+        private val MAP_POINTS: (Part) -> DoubleArray = { it.mapPoints }
+
+        private fun toMap(a: Double, b: Double, tx: Double, ty: Double, x: Double, y: Double) =
+            PixelPoint(a * x + b * y + tx, b * x - a * y + ty)
+
+        private fun toRobot(
+            a: Double,
+            b: Double,
+            tx: Double,
+            ty: Double,
+            p: PixelPoint,
+        ): Pair<Double, Double> {
+            val dx = p.x - tx
+            val dy = p.y - ty
+            val n = a * a + b * b
+            return Pair((a * dx + b * dy) / n, (b * dx - a * dy) / n)
         }
 
         /** A made-up alignment for the simulator: [pxPerMeter] px per metre, map origin at 0. */

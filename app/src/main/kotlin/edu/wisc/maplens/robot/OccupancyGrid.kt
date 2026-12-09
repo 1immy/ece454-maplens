@@ -1,5 +1,6 @@
 package edu.wisc.maplens.robot
 
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 
@@ -54,6 +55,39 @@ class OccupancyGrid(
         val up = if (rowsUp) row else height - 1 - row
         return Pair(originX + (col + 0.5) * resolution, originY + (up + 0.5) * resolution)
     }
+
+    /**
+     * The nearest point to temi-frame ([x], [y]) with free space at least [clearM] all round,
+     * looking no farther than [searchM]; null if there is none. temi refuses a go-to it can't
+     * fit at, and the poster's corridor lines can sit half a metre off temi's own corridors.
+     */
+    fun roomyNear(
+        x: Double,
+        y: Double,
+        clearM: Double = ROOMY_M,
+        searchM: Double = ROOMY_SEARCH_M,
+    ): Pair<Double, Double>? {
+        val (c0, r0) = cellAt(x, y) ?: return null
+        val need = ceil(clearM / resolution).toInt()
+        val reach = ceil(searchM / resolution).toInt()
+        val around = offsets(need)
+        for ((dc, dr) in offsets(reach).sortedBy { (dc, dr) -> dc * dc + dr * dr }) {
+            val c = c0 + dc
+            val r = r0 + dr
+            val roomy = around.all { (oc, or) ->
+                val cc = c + oc
+                val rr = r + or
+                cc in 0 until width && rr in 0 until height && isFree(cc, rr)
+            }
+            if (roomy) return center(c, r)
+        }
+        return null
+    }
+
+    private fun offsets(radius: Int): List<Pair<Int, Int>> =
+        (-radius..radius).flatMap { dr ->
+            (-radius..radius).filter { dc -> dc * dc + dr * dr <= radius * radius }.map { it to dr }
+        }
 
     /** The same cells read with the other row order. */
     fun withRowsUp(up: Boolean): OccupancyGrid =
@@ -124,6 +158,12 @@ class OccupancyGrid(
 
         /** About one corridor point per this many metres. */
         const val STEP_M = 0.5
+
+        /** A go-to target needs this much free floor all round (temi is ~0.5 m across). */
+        const val ROOMY_M = 0.45
+
+        /** ...found within this distance of where the poster route put it. */
+        const val ROOMY_SEARCH_M = 1.5
 
         /**
          * In-place chamfer distance transform (steps 1 and √2, in cell units) of [d]: zero

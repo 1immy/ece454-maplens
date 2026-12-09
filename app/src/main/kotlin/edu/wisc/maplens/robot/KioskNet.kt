@@ -47,6 +47,8 @@ class KioskServer(
         io.execute {
             while (!s.isClosed) {
                 val socket = runCatching { s.accept() }.getOrNull() ?: break
+                // Joystick and pose lines are tiny: send each at once (no Nagle wait).
+                runCatching { socket.tcpNoDelay = true }
                 val client =
                     Client(socket, OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
                 clients += client
@@ -128,7 +130,10 @@ class KioskClient(
             val s = runCatching {
                 // Outside apply {}: inside it `port` would be Socket.port.
                 val address = InetSocketAddress(host, port)
-                Socket().apply { connect(address, timeoutMs) }
+                Socket().apply {
+                    tcpNoDelay = true
+                    connect(address, timeoutMs)
+                }
             }.getOrElse {
                 deliver { onState(false, it.message ?: "can't reach $host:$port") }
                 return@execute

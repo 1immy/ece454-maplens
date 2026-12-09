@@ -71,6 +71,7 @@ import edu.wisc.maplens.model.ConfidenceCheck
 import edu.wisc.maplens.model.ConfidenceLevel
 import edu.wisc.maplens.model.ConfidenceState
 import edu.wisc.maplens.model.FloorGraph
+import edu.wisc.maplens.model.NodeType
 import edu.wisc.maplens.model.PixelPoint
 import edu.wisc.maplens.model.PoseEstimate
 import edu.wisc.maplens.model.RecoveryAction
@@ -115,6 +116,7 @@ import edu.wisc.maplens.robot.EscortCue
 import edu.wisc.maplens.robot.EscortState
 import edu.wisc.maplens.robot.KioskMessage
 import edu.wisc.maplens.robot.KioskPhase
+import edu.wisc.maplens.robot.PairCode
 import edu.wisc.maplens.robot.RobotHub
 import edu.wisc.maplens.robot.TemiGuide
 import edu.wisc.maplens.robot.TemiPairing
@@ -216,6 +218,9 @@ class IndoorNavActivity : ComponentActivity() {
     private var etaText: TextView? = null
     private var etaDetail: TextView? = null
     private var devLine: TextView? = null
+
+    /** "Found it": shown only once the walker is close to the room ([updateFoundIt]). */
+    private var foundButton: View? = null
     private var playButton: ImageButton? = null
     private var voiceButton: ImageButton? = null
 
@@ -767,6 +772,7 @@ class IndoorNavActivity : ComponentActivity() {
 
     private fun renderBrowseSheet() {
         etaText = null
+        foundButton = null
         val here = origin
         val title = text(Ui.HEADING, bold = true).apply {
             text = mapName ?: getString(R.string.in_building)
@@ -2803,6 +2809,7 @@ class IndoorNavActivity : ComponentActivity() {
         facingBackShown = status.facingBack
         renderBanner(g, at, k, instruction, turnAround = status.facingBack)
         renderEta(g, at, k)
+        updateFoundIt(g, at, k)
         if (status.facingBack) {
             // Once per spell of facing the wrong way, like a maps app's "Make a U-turn".
             if (!turnAroundSaid) {
@@ -3437,15 +3444,38 @@ class IndoorNavActivity : ComponentActivity() {
         // Not on the way to the stairs or elevator of a trip to another floor.
         val found = if (transfer == null) {
             styledButton(ButtonStyle.TONAL, getString(R.string.in_found_it), R.drawable.ic_check)
-                .apply { setOnClickListener { foundIt() } }
+                .apply {
+                    setOnClickListener { foundIt() }
+                    // Not at the start: it appears once the room is close ([updateFoundIt]).
+                    visibility = View.GONE
+                }
         } else {
             null
         }
+        foundButton = found
         setSheet(
             row.withMargins(top = 4),
             *listOfNotNull(found?.withMargins(top = 12)).toTypedArray(),
             dev.withMargins(top = 8, bottom = 4),
         )
+    }
+
+    /**
+     * Shows "Found it" once the room is within [FOUND_IT_METERS], or within the last half of
+     * a shorter route, so it can't end a walk right at the start. Generous on purpose: the
+     * dot may lag the walker, who can often see the door from a few doors away.
+     */
+    private fun updateFoundIt(g: RouteGuide, at: Double, k: Double) {
+        val button = foundButton ?: return
+        val leftMeters = (g.path.lengthPx - at).coerceAtLeast(0.0) / k * stride
+        val routeMeters = g.path.lengthPx / k * stride
+        val near = leftMeters <= minOf(FOUND_IT_METERS, FOUND_IT_ROUTE_SHARE * routeMeters)
+        if (near == (button.visibility == View.VISIBLE)) return
+        button.visibility = if (near) View.VISIBLE else View.GONE
+        if (near) {
+            button.alpha = 0f
+            button.animate().alpha(1f).setDuration(200).start()
+        }
     }
 
     /**
@@ -4730,6 +4760,39 @@ class IndoorNavActivity : ComponentActivity() {
             .show()
     }
 
+    /** The pairing whose walk already starts next to temi (once per scan). */
+    private var temiStartFor: PairCode? = null
+
+    /**
+     * Just scanned temi's QR: the visitor stands beside it, so walks start from the corridor
+     * point nearest temi, not from wherever the dot was. Once per pairing, and never mid-walk.
+     */
+    private fun startNextToTemi() {
+        val code = TemiPairing.code ?: return
+        if (temiStartFor == code) return
+        val at = TemiPairing.robot?.at ?: return
+        if (screen != Screen.BROWSE && screen != Screen.PLACE) return
+        val base = baseGraph ?: return
+        val node = base.nodes.values
+            .filter { it.type in CORRIDOR_POINTS }
+            .minByOrNull { it.position.distanceTo(at) } ?: return
+        temiStartFor = code
+        if (node.position.distanceTo(at) > MAX_TEMI_START_M * stepK / stride) return
+        origin = null
+        val g = base.startingAt(node.id)
+        graph = g
+        walkPx = distancesFrom(g, places)
+        routeFrom.setText(R.string.in_next_to_temi)
+        val kinds = search?.available().orEmpty()
+        featureChips.forEach { (kind, view) -> view.visibility = shown(chipFor(kind, kinds)) }
+        map.setPuck(node.position, durationMs = 500)
+        prefs.edit().remove(originKey()).apply()
+        awayAt = null
+        if (screen == Screen.BROWSE) renderBrowseSheet()
+        map.focus(node.position)
+        showSnack(getString(R.string.in_origin_set, getString(R.string.in_next_to_temi_short)))
+    }
+
     /** True when the paired temi serves the floor on screen. */
     private fun temiHere(): Boolean {
         val k = TemiPairing.kiosk ?: return false
@@ -4771,6 +4834,7 @@ class IndoorNavActivity : ComponentActivity() {
         if (!::temiCard.isInitialized) return
         val code = TemiPairing.code
         val here = temiHere()
+        if (here) startNextToTemi()
         // The phone's own temi escort (dev screen) draws temi itself.
         if (temi == null) {
             val r = TemiPairing.robot.takeIf { here }
@@ -4780,6 +4844,7 @@ class IndoorNavActivity : ComponentActivity() {
         val browsing = screen == Screen.BROWSE || screen == Screen.PLACE
         temiCard.visibility = shown(code != null && browsing)
         if (code == null) {
+            temiStartFor = null
             clearTemiRoute()
             return
         }
@@ -4882,6 +4947,10 @@ class IndoorNavActivity : ComponentActivity() {
     }
 
     companion object {
+        /** temi farther than this from any corridor point: leave the start where it was. */
+        private const val MAX_TEMI_START_M = 8.0
+        private val CORRIDOR_POINTS = setOf(NodeType.JUNCTION, NodeType.START, NodeType.DEAD_END)
+
         /** Id of a [SavedMap] to navigate on; without it the bundled EH3 map opens. */
         const val EXTRA_MAP_ID = "edu.wisc.maplens.MAP_ID"
 
@@ -4993,6 +5062,12 @@ class IndoorNavActivity : ComponentActivity() {
         private const val DEMO_DOOR_MS = 3_000L
         private const val SNACK_MS = 3500L
         private const val THEN_WITHIN_STEPS = 25.0
+
+        /** "Found it" shows this close to the room, m... */
+        private const val FOUND_IT_METERS = 15.0
+
+        /** ...or within this share of the route's end, whichever is nearer. */
+        private const val FOUND_IT_ROUTE_SHARE = 0.5
         private const val SNAP_STEPS = 4.0
         private const val TAP_DOOR_DP = 10f
         private const val CORRIDOR_HALF_WIDTH_SHARE = 0.01

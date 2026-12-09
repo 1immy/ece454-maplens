@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.util.Log
 import com.robotemi.sdk.Robot
 import com.robotemi.sdk.TtsRequest
 import com.robotemi.sdk.constants.SdkConstants
@@ -89,10 +90,14 @@ class TemiSdkLink(
             // The kiosk keeps the screen: no temi top bar, and temi asks to make it its kiosk app.
             runCatching { robot.hideTopBar() }
             runCatching { robot.requestToBeKioskApp() }
-            if (robot.checkSelfPermission(Permission.MAP) != Permission.GRANTED) {
-                runCatching { robot.requestPermissions(listOf(Permission.MAP), MAP_PERMISSION) }
+            // MAP: read temi's map. SETTINGS: Detection Mode, which sees the visitor catch up.
+            val missing = listOf(Permission.MAP, Permission.SETTINGS)
+                .filter { robot.checkSelfPermission(it) != Permission.GRANTED }
+            if (missing.isNotEmpty()) {
+                runCatching { robot.requestPermissions(missing, MAP_PERMISSION) }
             }
             setState(RobotLink.State.CONNECTED)
+            loadGrid()
             val battery: Int? = null
             onEvent?.invoke(RobotEvent.Hello("temi", "1.138.0", battery))
             runCatching { robot.getPosition() }.getOrNull()?.let { onCurrentPositionChanged(it) }
@@ -104,7 +109,10 @@ class TemiSdkLink(
             is RobotCommand.GoTo -> {
                 runCatching { robot.setCurrentGoToSpeed(command.speed.toFloat()) }
                 val yaw = command.yaw?.toFloat() ?: NO_ROTATION
-                robot.goToPosition(Position(command.x.toFloat(), command.y.toFloat(), yaw, 0))
+                // Into open floor on temi's own map: it refuses targets hugging a wall.
+                val (x, y) = grid?.roomyNear(command.x, command.y) ?: (command.x to command.y)
+                Log.d(TAG, "goTo (%.2f, %.2f) -> (%.2f, %.2f)".format(command.x, command.y, x, y))
+                robot.goToPosition(Position(x.toFloat(), y.toFloat(), yaw, 0))
             }
             is RobotCommand.GoToLocation -> {
                 runCatching { robot.setCurrentGoToSpeed(command.speed.toFloat()) }
@@ -117,7 +125,8 @@ class TemiSdkLink(
                 robot.setDetectionModeOn(command.on, command.maxDistance.toFloat())
             is RobotCommand.Screen -> onScreen(command.message, command.button)
             RobotCommand.ListLocations -> onEvent?.invoke(RobotEvent.Locations(robot.locations))
-            is RobotCommand.Joy -> robot.skidJoy(command.forward.toFloat(), command.turn.toFloat())
+            is RobotCommand.Joy ->
+                robot.skidJoy(command.forward.toFloat(), command.turn.toFloat(), false)
             is RobotCommand.Hello -> Unit
         }
     }
@@ -140,7 +149,32 @@ class TemiSdkLink(
     fun continueMapping(): Int = robot.continueMapping()
 
     /** Locks and saves the map as [name]. */
-    fun saveMap(name: String): Int = robot.finishMapping(name)
+    fun saveMap(name: String): Int = robot.finishMapping(name).also { loadGrid() }
+
+    /**
+     * Debug (adb): temi sits on its charger at ([x], [y]) on its own map but thinks it is
+     * elsewhere. Tells temi where it is ([Robot.repose]), keeping its heading.
+     */
+    fun reposeAt(x: Double, y: Double) {
+        val was = runCatching { robot.getPosition() }.getOrNull()
+        Log.d(TAG, "repose to ($x, $y); temi thought (${was?.x}, ${was?.y}, yaw ${was?.yaw})")
+        robot.repose(Position(x.toFloat(), y.toFloat(), was?.yaw ?: 0f, 0))
+    }
+
+    /** Debug (adb): logs where temi thinks it is. */
+    fun logPosition() {
+        Log.d(TAG, "position ${runCatching { robot.getPosition() }.getOrNull()}")
+    }
+
+    /** temi's map, for [RobotCommand.GoTo] targets; read once off the main thread. */
+    @Volatile
+    private var grid: OccupancyGrid? = null
+
+    private fun loadGrid() {
+        Thread {
+            readMap().onSuccess { grid = it.grid }.onFailure { Log.w(TAG, "no map: ${it.message}") }
+        }.start()
+    }
 
     /** Saves where temi stands as its home base (do it on the dock). */
     fun setHomeBase(): Boolean = robot.saveLocation(SdkConstants.LOCATION_HOME_BASE)
@@ -212,6 +246,7 @@ class TemiSdkLink(
         descriptionId: Int,
         description: String,
     ) {
+        Log.d(TAG, "goTo status $location: $status $description")
         val s = GoStatus.entries.firstOrNull { it.name.equals(status, ignoreCase = true) } ?: return
         main.post { onEvent?.invoke(RobotEvent.GoToStatus(s, "$location: $description")) }
     }
@@ -231,6 +266,8 @@ class TemiSdkLink(
     }
 
     companion object {
+        private const val TAG = "MapLensTemi"
+
         /** `goToPosition` yaw that means "don't turn on arrival". */
         private const val NO_ROTATION = 999f
         private const val TURN_SPEED = 0.6f

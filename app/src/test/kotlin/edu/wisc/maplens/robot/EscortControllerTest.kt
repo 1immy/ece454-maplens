@@ -139,6 +139,20 @@ class EscortControllerTest {
     }
 
     @Test
+    fun `in a pocket temi goes on after a while even if its camera never sees the walker`() {
+        val e = EscortController(path, emptyList(), listOf(400.0), Carry.POCKET, m)
+        e.update(EscortInput(0.0, at(0.0)))
+        e.update(EscortInput(10.0, at(195.0)))
+        assertEquals(EscortState.MEETING, e.state)
+        assertTrue(e.update(EscortInput(17.0, at(195.0))).isEmpty())
+        val go = e.update(EscortInput(18.5, at(195.0)))
+        assertEquals(EscortState.LEADING, e.state)
+        assertTrue(EscortAction.Detection(false) in go)
+        assertEquals(listOf(EscortCue.CONTINUE), go.says())
+        assertEquals(listOf(395.0), go.moves())
+    }
+
+    @Test
     fun `temi arrives once the walker reaches the room too`() {
         val e = hand()
         e.update(EscortInput(0.0, at(0.0), 0.0, at(0.0), 0.0))

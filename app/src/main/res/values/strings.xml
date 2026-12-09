@@ -112,6 +112,8 @@
   <string name="in_directions">Directions</string>
   <string name="in_start">Start</string>
   <string name="in_your_location">Your location (START)</string>
+  <string name="in_next_to_temi">Next to temi</string>
+  <string name="in_next_to_temi_short">next to temi</string>
   <string name="in_im_here">I\'m here</string>
   <string name="in_im_here_description">I\'m at %1$s: start from here</string>
   <string name="in_origin_here">You\'re here</string>
@@ -620,7 +622,7 @@
   <string name="tm_scan">Scan temi</string>
   <string name="tm_unpair">Disconnect</string>
   <string name="tm_hint_pair">On temi: long-press the MapLens logo, turn on “Let a phone drive temi”, then scan the code there.</string>
-  <string name="tm_hint_drive">Drag the stick to drive. temi\'s map grows as it goes.</string>
+  <string name="tm_hint_drive">Hold the arrows to drive. temi\'s map grows as it goes.</string>
   <string name="tm_tips">Start on the dock · go slowly mid-corridor · spin once at each junction · hold doors open as temi passes · finish back on the dock, then Save.</string>
   <string name="tm_no_map">temi\'s map shows here while you drive</string>
   <string name="tm_caption">%1$s · %2$s · %3$d × %4$d m</string>
@@ -637,5 +639,5 @@
   <string name="tm_home">Back to dock</string>
   <string name="tm_set_home">Set home here</string>
   <string name="tm_editor">temi\'s map editor</string>
-  <string name="tm_joystick">Joystick: drag up to drive forward, sideways to turn</string>
+  <string name="tm_joystick">Drive pad: hold up to drive forward, down to back up, left or right to turn</string>
 </resources>
